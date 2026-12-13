@@ -1,0 +1,244 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const storage = require('./storageService');
+const { extractDocumentWithOcr } = require('./ocrService');
+const { analyzeVerificationFraud } = require('./fraudDetector');
+const { STATUS, recordAuditLog, transitionVerification } = require('./stateMachine');
+const { verifyStoredPayloadIntegrity, maskNid } = require('./cryptoReport');
+
+async function ingestDocument(db, {
+  verificationId,
+  candidateUserId,
+  docType,
+  file,
+  profile,
+  actor,
+  customTextHint = '',
+}) {
+  const buffer = fs.readFileSync(file.path);
+  const fileSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+  const ocrResult = await extractDocumentWithOcr({
+    filePath: file.path,
+    buffer,
+    mimeType: file.mimetype,
+    docType,
+    profile,
+    customTextHint,
+  });
+
+  const docId = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO documents (
+      id, verification_id, candidate_user_id, doc_type,
+      original_filename, stored_filename, storage_path, storage_driver,
+      mime_type, file_size, file_sha256,
+      ocr_provider, ocr_confidence, extracted_text,
+      extracted_fields_json, metadata_flags_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    docId,
+    verificationId,
+    candidateUserId,
+    docType,
+    file.originalname,
+    file.filename,
+    file.path,
+    storage.driver,
+    file.mimetype,
+    file.size,
+    fileSha256,
+    ocrResult.provider,
+    ocrResult.confidence,
+    ocrResult.rawText,
+    JSON.stringify(ocrResult.extractedFields || {}),
+    JSON.stringify(ocrResult.metadataFlags || []),
+    now
+  );
+
+  const currentVerification = db
+    .prepare('SELECT status FROM verifications WHERE id = ?')
+    .get(verificationId);
+
+  recordAuditLog(db, {
+    verificationId,
+    fromStatus: currentVerification?.status || STATUS.PENDING,
+    toStatus: currentVerification?.status || STATUS.PENDING,
+    actorId: actor?.id || candidateUserId,
+    actorRole: actor?.role || 'candidate',
+    actorName: actor?.name || profile?.full_name || 'Candidate',
+    actionType: 'DOCUMENT_UPLOADED',
+    reason: `Uploaded ${docType} (${file.originalname}) • OCR: ${ocrResult.provider}`,
+    metadata: {
+      documentId: docId,
+      docType,
+      fileSha256,
+      ocrConfidence: ocrResult.confidence,
+      metadataFlags: ocrResult.metadataFlags.length,
+    },
+    createdAt: now,
+  });
+
+  return db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
+}
+
+async function runVerificationPipeline(db, {
+  verificationId,
+  actor = { id: null, role: 'system', name: 'Job Verify AI OCR & Fraud Engine' },
+  autoTransition = true,
+}) {
+  const verification = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
+  if (!verification) {
+    const err = new Error('Verification case not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const profile = db
+    .prepare('SELECT * FROM candidate_profiles WHERE id = ?')
+    .get(verification.candidate_profile_id);
+  const documents = db
+    .prepare('SELECT * FROM documents WHERE verification_id = ? ORDER BY created_at ASC')
+    .all(verificationId);
+
+  const fraudReport = analyzeVerificationFraud(db, { verification, profile, documents });
+
+  const ocrSummary = {
+    totalDocuments: documents.length,
+    providersUsed: [...new Set(documents.map((d) => d.ocr_provider).filter(Boolean))],
+    averageConfidence:
+      documents.length > 0
+        ? Number(
+            (
+              documents.reduce((sum, d) => sum + Number(d.ocr_confidence || 0), 0) / documents.length
+            ).toFixed(2)
+          )
+        : 0,
+    consolidatedFields: documents.reduce((acc, doc) => {
+      const parsed = JSON.parse(doc.extracted_fields_json || '{}');
+      return {
+        ...acc,
+        ...Object.fromEntries(Object.entries(parsed).filter(([, v]) => v !== null && v !== '')),
+      };
+    }, {}),
+    checksPassed: fraudReport.checksPassed,
+    totalChecks: fraudReport.totalChecks,
+    recommendation: fraudReport.recommendation,
+    scannedAt: new Date().toISOString(),
+  };
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE verifications
+    SET risk_score = ?,
+        risk_level = ?,
+        fraud_findings_json = ?,
+        ocr_summary_json = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    fraudReport.riskScore,
+    fraudReport.riskLevel,
+    JSON.stringify(fraudReport.findings),
+    JSON.stringify(ocrSummary),
+    now,
+    verificationId
+  );
+
+  recordAuditLog(db, {
+    verificationId,
+    fromStatus: verification.status,
+    toStatus: verification.status,
+    actorId: actor?.id || null,
+    actorRole: actor?.role || 'system',
+    actorName: actor?.name || 'Job Verify AI OCR & Fraud Engine',
+    actionType: 'AI_OCR_SCAN',
+    reason: `Fraud & OCR evaluation complete: Risk ${fraudReport.riskScore}/100 (${fraudReport.riskLevel}), ${fraudReport.findings.length} finding(s)`,
+    metadata: {
+      riskScore: fraudReport.riskScore,
+      riskLevel: fraudReport.riskLevel,
+      recommendation: fraudReport.recommendation,
+    },
+    createdAt: now,
+  });
+
+  if (autoTransition) {
+    let latestStatus = verification.status;
+    if (latestStatus === STATUS.PENDING) {
+      const updated = await transitionVerification(db, {
+        verificationId,
+        toStatus: STATUS.UNDER_REVIEW,
+        actor: { id: actor?.id || null, role: 'system', name: 'Job Verify AI Pipeline' },
+        reason: 'Automated OCR extraction completed; entered verification review queue.',
+      });
+      latestStatus = updated.status;
+    }
+
+    if (latestStatus === STATUS.UNDER_REVIEW && fraudReport.riskLevel === 'HIGH') {
+      const topReasons = fraudReport.findings
+        .slice(0, 2)
+        .map((f) => f.title)
+        .join('; ');
+      await transitionVerification(db, {
+        verificationId,
+        toStatus: STATUS.FLAGGED,
+        actor: { id: null, role: 'fraud-engine', name: 'Job Verify Fraud Detector' },
+        reason: `Auto-flagged high risk (${fraudReport.riskScore}/100): ${topReasons}`,
+      });
+    }
+  }
+
+  return hydrateVerification(db, verificationId);
+}
+
+function hydrateVerification(db, verificationId, { includeFullNid = true } = {}) {
+  const verification = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
+  if (!verification) return null;
+
+  const profile = db
+    .prepare('SELECT * FROM candidate_profiles WHERE id = ?')
+    .get(verification.candidate_profile_id);
+  const documents = db
+    .prepare('SELECT * FROM documents WHERE verification_id = ? ORDER BY created_at ASC')
+    .all(verificationId)
+    .map((doc) => ({
+      ...doc,
+      url: storage.getPublicUrl(doc.stored_filename),
+      extractedFields: JSON.parse(doc.extracted_fields_json || '{}'),
+      metadataFlags: JSON.parse(doc.metadata_flags_json || '[]'),
+    }));
+
+  const auditLogs = db
+    .prepare('SELECT * FROM audit_logs WHERE verification_id = ? ORDER BY created_at ASC')
+    .all(verificationId)
+    .map((log) => ({
+      ...log,
+      metadata: JSON.parse(log.metadata_json || '{}'),
+    }));
+
+  const cryptoIntegrity = verifyStoredPayloadIntegrity(verification);
+
+  return {
+    ...verification,
+    fraudFindings: JSON.parse(verification.fraud_findings_json || '[]'),
+    ocrSummary: JSON.parse(verification.ocr_summary_json || '{}'),
+    profile: profile
+      ? {
+          ...profile,
+          nid_number: includeFullNid ? profile.nid_number : maskNid(profile.nid_number),
+          nid_masked: maskNid(profile.nid_number),
+        }
+      : null,
+    documents,
+    auditLogs,
+    cryptoIntegrity,
+  };
+}
+
+module.exports = {
+  ingestDocument,
+  runVerificationPipeline,
+  hydrateVerification,
+};
