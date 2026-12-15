@@ -1,24 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { MapPin } from 'lucide-react';
 import { apiRequest } from '../api/client';
 
-let cachedDistricts = null;
+let cachedDivisions = null;
 
 export default function DistrictSelector({
   value,
   onChange,
   includeAllOption = false,
-  label = 'District (All 64 Districts of Bangladesh)',
+  label = 'District (Bangladesh)',
   className = '',
 }) {
-  const [divisions, setDivisions] = useState(cachedDistricts || []);
+  const [divisions, setDivisions] = useState(cachedDivisions || []);
 
   useEffect(() => {
-    if (cachedDistricts) return;
+    if (cachedDivisions) return;
     apiRequest('/api/districts')
       .then((res) => {
-        cachedDistricts = res.divisions || [];
-        setDivisions(cachedDistricts);
+        cachedDivisions = res.divisions || [];
+        setDivisions(cachedDivisions);
       })
       .catch(() => {});
   }, []);
@@ -26,22 +25,19 @@ export default function DistrictSelector({
   return (
     <div className={className}>
       {label && (
-        <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-          <MapPin className="h-3.5 w-3.5 text-emerald-700" />
-          {label}
-        </label>
+        <label className="mb-1 block text-xs font-medium text-gray-700">{label}</label>
       )}
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
       >
-        {includeAllOption && <option value="ALL">All 64 Districts (Bangladesh)</option>}
+        {includeAllOption && <option value="ALL">All 64 Districts</option>}
         {divisions.map((div) => (
-          <optgroup key={div.division} label={`${div.division} Division (${div.districtCount} Districts)`}>
+          <optgroup key={div.division} label={`${div.division} Division (${div.districtCount})`}>
             {div.districts.map((dist) => (
               <option key={dist.name} value={dist.name}>
-                {dist.name} — {dist.division}
+                {dist.name} ({dist.division})
               </option>
             ))}
           </optgroup>

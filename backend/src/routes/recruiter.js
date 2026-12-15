@@ -9,86 +9,86 @@ const { hydrateVerification } = require('../services/pipelineService');
 
 const router = express.Router();
 
-const MONETIZATION_PLANS = [
+const SERVICE_PLANS = [
   {
     id: 'FREE_CANDIDATE',
-    audience: 'Job Seekers (18–45)',
-    name: 'Verified Citizen Profile',
+    audience: 'Candidates / Job Seekers',
+    name: 'Free Candidate Account',
     priceBdt: '৳0',
-    billingCycle: 'Free Forever',
-    quota: 'Unlimited Reusable Profile',
-    highlight: '100% Free for all Bangladeshi candidates across 64 districts',
+    billingCycle: 'Free',
+    quota: 'Unlimited',
+    highlight: 'Free for all job seekers across all 64 districts of Bangladesh',
     features: [
-      'Reusable Verified Digital Profile & QR Badge',
-      'NID, SSC/HSC, University Degree & Experience OCR',
-      'Live verification progress & fraud-shield alerts',
-      'Downloadable & printable SHA-256 verification report',
+      'Save your verified profile and QR code',
+      'Upload NID, SSC/HSC, university degree, and job letters',
+      'See document check results in real time',
+      'Download verification report with SHA-256 hash',
     ],
   },
   {
     id: 'PAY_PER_CHECK',
-    audience: 'SMEs, Startups & Hiring Agencies',
-    name: 'Micro-Fee Per Verification',
+    audience: 'Small Businesses & Startups',
+    name: 'Pay Per Check',
     priceBdt: '৳99',
-    billingCycle: 'Per Candidate Check',
+    billingCycle: 'Per Check',
     quota: 25,
-    highlight: 'Zero monthly commitment — pay only when verifying an applicant',
+    highlight: 'No monthly fee — pay only when you check a candidate',
     features: [
-      'Full AI OCR + 8-point Fraud & Tampering Check',
-      'Cross-document NID & certificate validation',
-      'SHA-256 tamper-proof report + QR audit certificate',
-      'Instant reusable profile lookup across 64 districts',
+      'Automatic text reading (OCR) and editing detection',
+      'NID, certificate, and date consistency checks',
+      'Downloadable report and QR verification code',
+      'Works for candidates in all 64 districts',
     ],
   },
   {
     id: 'B2B_STARTER_MONTHLY',
-    audience: 'Factories, Local Firms & Agencies',
-    name: 'B2B Starter Monthly',
+    audience: 'Growing Teams & Local Companies',
+    name: 'Monthly Starter Plan',
     priceBdt: '৳2,999',
-    billingCycle: 'Per Month (or ৳29,990/yr — 2 months free)',
+    billingCycle: 'Per Month',
     quota: 45,
-    highlight: '৳66 per check effective cost for recurring monthly hiring',
+    highlight: 'Best for regular monthly hiring',
     features: [
-      '45 candidate verifications / month',
-      'Priority OCR & EXIF metadata forensics',
-      'Recruiter team portal with status filters',
-      'Printable compliance dossiers for HR audits',
+      '45 candidate checks per month',
+      'File metadata and duplicate document checks',
+      'Recruiter dashboard with search and district filters',
+      'Printable verification reports',
     ],
   },
   {
     id: 'B2B_GROWTH_MONTHLY',
-    audience: 'Banks, Corporates, RMG & NGOs',
-    name: 'B2B Growth / Annual',
+    audience: 'Banks, Factories & NGOs',
+    name: 'Monthly Growth Plan',
     priceBdt: '৳9,999',
-    billingCycle: 'Per Month (or ৳99,990/yr)',
+    billingCycle: 'Per Month',
     quota: 250,
-    highlight: 'Built for high-volume banks, BGMEA factories & national NGOs',
+    highlight: 'Built for organizations hiring across multiple districts',
     features: [
-      '250 candidate verifications / month across 64 districts',
-      'Custom organization compliance remarks & audit exports',
-      'Duplicate NID/certificate cross-applicant fraud ring shield',
-      'Dedicated Bangladeshi compliance SLA & webhook alerts',
+      '250 candidate checks per month',
+      'Reviewer notes and full activity history',
+      'Duplicate file warning across accounts',
+      'Full 64-district summary view',
     ],
   },
   {
     id: 'ENTERPRISE_API',
-    audience: 'Commercial Banks, BGMEA, Job Portals & Govt',
-    name: 'Enterprise API & Partnership',
-    priceBdt: 'Custom B2B',
-    billingCycle: 'Annual Contract / Volume SLA',
+    audience: 'Large Organizations',
+    name: 'Organization Custom Plan',
+    priceBdt: 'Custom',
+    billingCycle: 'Yearly Plan',
     quota: 10000,
-    highlight: 'Direct REST API, webhooks & HRMS/ERP integration preview',
+    highlight: 'High-volume verification quota for large HR departments',
     features: [
-      'REST API (`POST /api/v1/verifications/verify`) & Sandbox Keys',
-      'Real-time Webhooks (`verification.verified`, `verification.flagged`)',
-      'Pluggable Porichoy / Election Commission / University Board connectors',
-      'On-premise / S3-compatible isolated document storage',
+      'Up to 10,000 candidate checks',
+      'Shareable QR & SHA-256 verification links',
+      'Full activity history and JSON report export',
+      'Dedicated local storage and audit logs',
     ],
   },
 ];
 
 router.get('/plans-catalog', (_req, res) => {
-  return res.json({ plans: MONETIZATION_PLANS });
+  return res.json({ plans: SERVICE_PLANS });
 });
 
 router.use(authenticate, requireRole('recruiter'));
@@ -157,12 +157,12 @@ router.get('/dashboard', (req, res) => {
   }));
 
   const currentPlan =
-    MONETIZATION_PLANS.find((p) => p.id === req.user.plan_tier) || MONETIZATION_PLANS[1];
+    SERVICE_PLANS.find((p) => p.id === req.user.plan_tier) || SERVICE_PLANS[1];
 
   return res.json({
     recruiter: req.user,
     currentPlan,
-    plans: MONETIZATION_PLANS,
+    plans: SERVICE_PLANS,
     stats,
     verifications: sanitizedList,
   });
@@ -191,7 +191,7 @@ router.post('/requests', (req, res) => {
 
   if (candidateEmail) {
     candidateUser = db
-      .prepare("SELECT * FROM users WHERE email = ? AND role = 'candidate'")
+      .prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?) AND role = 'candidate'")
       .get(String(candidateEmail).trim().toLowerCase());
     if (candidateUser) {
       profile = db
@@ -310,7 +310,7 @@ router.post('/requests', (req, res) => {
     actorRole: 'recruiter',
     actorName: req.user.organization_name || req.user.full_name,
     actionType: 'CREATED',
-    reason: `Organization verification requested by ${req.user.organization_name || req.user.full_name} for role: ${targetRole}`,
+    reason: `Verification requested by ${req.user.organization_name || req.user.full_name} for ${targetRole}`,
     createdAt: now,
   });
 
@@ -321,9 +321,9 @@ router.post('/requests', (req, res) => {
 
 router.post('/plan', (req, res) => {
   const { planTier } = req.body || {};
-  const plan = MONETIZATION_PLANS.find((p) => p.id === planTier && p.id !== 'FREE_CANDIDATE');
+  const plan = SERVICE_PLANS.find((p) => p.id === planTier && p.id !== 'FREE_CANDIDATE');
   if (!plan) {
-    return res.status(400).json({ error: 'Invalid organization planTier selected' });
+    return res.status(400).json({ error: 'Invalid plan selected' });
   }
 
   const db = getDb();

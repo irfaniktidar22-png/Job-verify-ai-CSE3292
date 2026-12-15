@@ -479,10 +479,10 @@ async function extractDocumentWithOcr({
     const parsed = parseBangladeshiFieldsFromText(rawText, docType, profile);
     extractedFields = parsed.fields;
     if (!parsed.hasEmbeddedText) {
-      providerUsed = 'deterministic-fallback-assisted';
+      providerUsed = 'local-file-check';
       rawText =
         rawText ||
-        `[Deterministic OCR Fallback] Analyzed ${docType} (${binaryInspection.detectedMagicType}, ${fileBuffer.length} bytes). No embedded text stream detected; verified binary header & profile cross-reference.`;
+        `Checked ${docType} (${binaryInspection.detectedMagicType}, ${fileBuffer.length} bytes). No embedded text found; verified file header and profile details.`;
     }
   }
 
@@ -491,14 +491,14 @@ async function extractDocumentWithOcr({
     metadataFlags.push({
       code: 'MIME_MAGIC_MISMATCH',
       severity: 'HIGH',
-      message: `Declared MIME (${mimeType}) does not match binary signature (${binaryInspection.detectedMagicType})`,
+      message: `Uploaded file type (${mimeType}) does not match actual file header (${binaryInspection.detectedMagicType})`,
     });
   }
   for (const editor of binaryInspection.detectedEditors) {
     metadataFlags.push({
       code: 'EDITING_SOFTWARE_DETECTED',
       severity: 'HIGH',
-      message: `Image/PDF manipulation signature found in metadata: ${editor}`,
+      message: `Editing software found in file metadata: ${editor}`,
       editor,
     });
   }
@@ -506,7 +506,7 @@ async function extractDocumentWithOcr({
     metadataFlags.push({
       code: 'PDF_MOD_DATE_MISMATCH',
       severity: 'MEDIUM',
-      message: `PDF ModDate (${binaryInspection.metadata.ModDate}) differs from CreationDate (${binaryInspection.metadata.CreationDate})`,
+      message: `PDF modified date (${binaryInspection.metadata.ModDate}) differs from creation date (${binaryInspection.metadata.CreationDate})`,
     });
   }
 

@@ -36,8 +36,8 @@ function generateVerificationToken(existingToken) {
 
 function buildCanonicalPayload({ verification, profile, documents }) {
   const canonicalObject = sortDeep({
-    issuer: 'Job Verify AI (BD-64 Verification Authority)',
-    courseStandard: 'CSE-3292-BD-TRUST-V1',
+    issuer: 'Job Verify AI (CSE Project)',
+    standard: 'CSE-PROJECT-V1',
     verificationId: verification.id,
     verificationToken: verification.verification_token,
     verifiedAt: verification.verified_at || new Date().toISOString(),
@@ -70,7 +70,7 @@ function buildCanonicalPayload({ verification, profile, documents }) {
 async function sealVerificationPayload(db, verificationId) {
   const verification = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
   if (!verification) {
-    throw new Error('Verification record not found for cryptographic sealing');
+    throw new Error('Verification record not found');
   }
 
   const profile = db.prepare('SELECT * FROM candidate_profiles WHERE id = ?').get(verification.candidate_profile_id);
@@ -94,7 +94,7 @@ async function sealVerificationPayload(db, verificationId) {
     width: 260,
     margin: 2,
     color: {
-      dark: '#064e3b',
+      dark: '#111827',
       light: '#ffffff',
     },
   });

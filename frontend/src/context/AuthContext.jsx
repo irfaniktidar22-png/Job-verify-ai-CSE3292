@@ -21,10 +21,13 @@ export function AuthProvider({ children }) {
       setUser(data.user);
       setProfile(data.profile || null);
       return data;
-    } catch {
-      setStoredToken(null);
-      setUser(null);
-      setProfile(null);
+    } catch (err) {
+      // Only clear stored token when the server explicitly rejects authentication
+      if (err?.status === 401 || err?.status === 403) {
+        setStoredToken(null);
+        setUser(null);
+        setProfile(null);
+      }
       return null;
     } finally {
       setLoading(false);
@@ -38,7 +41,7 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     const data = await apiRequest('/api/auth/login', {
       method: 'POST',
-      body: { email, password },
+      body: { email: String(email || '').trim(), password },
     });
     setStoredToken(data.token);
     setUser(data.user);
@@ -49,7 +52,10 @@ export function AuthProvider({ children }) {
   const register = async (payload) => {
     const data = await apiRequest('/api/auth/register', {
       method: 'POST',
-      body: payload,
+      body: {
+        ...payload,
+        email: String(payload?.email || '').trim(),
+      },
     });
     setStoredToken(data.token);
     setUser(data.user);

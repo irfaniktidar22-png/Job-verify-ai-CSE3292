@@ -133,23 +133,7 @@ async function saveGeneratedDoc(db, {
   );
 }
 
-async function seedDatabase(db, { forceReset = false } = {}) {
-  const existingCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (existingCount > 0 && !forceReset) {
-    writeDefenseSampleFiles();
-    return { seeded: false, reason: 'Database already populated' };
-  }
-
-  if (forceReset) {
-    db.exec(`
-      DELETE FROM audit_logs;
-      DELETE FROM documents;
-      DELETE FROM verifications;
-      DELETE FROM candidate_profiles;
-      DELETE FROM users;
-    `);
-  }
-
+async function seedDatabase(db, { forceReset = false, preserveCustomUsers = false } = {}) {
   writeDefenseSampleFiles();
 
   const passwordHash = bcrypt.hashSync('Demo@1234', 10);
@@ -184,32 +168,7 @@ async function seedDatabase(db, { forceReset = false } = {}) {
     },
   ];
 
-  for (const rec of recruiters) {
-    db.prepare(`
-      INSERT INTO users (
-        id, email, password_hash, full_name, role, phone,
-        organization_name, organization_type, plan_tier,
-        verification_credits_used, verification_quota, api_key_preview,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'recruiter', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      rec.id,
-      rec.email,
-      passwordHash,
-      rec.fullName,
-      rec.phone,
-      rec.orgName,
-      rec.orgType,
-      rec.planTier,
-      rec.creditsUsed,
-      rec.quota,
-      rec.apiKey,
-      ts(0),
-      ts(0)
-    );
-  }
-
-  // 2. Seed Bangladeshi Candidates across all 8 Divisions
+  // 2. Define Bangladeshi Candidate demo cases across all 8 Divisions
   const candidates = [
     {
       userId: 'cand-nusrat-001',
@@ -431,7 +390,7 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       yearsExp: 1.5,
       requestSource: 'CANDIDATE_SELF',
       requestedBy: null,
-      orgName: 'Reusable Candidate Profile',
+      orgName: 'My Verification Profile',
       targetRole: 'Data Analyst / QA Engineer',
       targetStatus: STATUS.UNDER_REVIEW,
       docs: [
@@ -583,7 +542,7 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       yearsExp: 5,
       requestSource: 'CANDIDATE_SELF',
       requestedBy: null,
-      orgName: 'Reusable Candidate Profile',
+      orgName: 'My Verification Profile',
       targetRole: 'District Field Coordinator',
       presetToken: 'JV-BD-2026-318450',
       targetStatus: STATUS.VERIFIED,
@@ -678,6 +637,135 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       ],
     },
   ];
+
+  const demoUserIds = [
+    ...recruiters.map((r) => r.id),
+    ...candidates.map((c) => c.userId),
+  ];
+  const demoEmails = [
+    ...recruiters.map((r) => r.email.toLowerCase()),
+    ...candidates.map((c) => c.email.toLowerCase()),
+  ];
+  const demoVerificationIds = candidates.map((c) => c.verificationId);
+  const demoPresetTokens = candidates.map((c) => c.presetToken).filter(Boolean);
+
+  if (!forceReset) {
+    const existingDemoUsers = db
+      .prepare("SELECT id, email, password_hash FROM users WHERE LOWER(email) LIKE '%@%demo.jobverify.bd'")
+      .all();
+
+    // Ensure any existing demo users always have a valid Demo@1234 hash
+    let repairedHashes = 0;
+    for (const demoUser of existingDemoUsers) {
+      if (!demoUser.password_hash || !bcrypt.compareSync('Demo@1234', demoUser.password_hash)) {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, demoUser.id);
+        repairedHashes += 1;
+      }
+    }
+
+    const existingEmailSet = new Set(existingDemoUsers.map((u) => u.email.toLowerCase()));
+    const allDemoPresent = demoEmails.every((email) => existingEmailSet.has(email));
+
+    if (allDemoPresent) {
+      // Ensure every sample uploaded document file exists on disk so View File never 404s
+      const sampleUploadDir = path.join(env.uploadDir, 'samples');
+      fs.mkdirSync(sampleUploadDir, { recursive: true });
+      for (const c of candidates) {
+        for (const d of c.docs) {
+          const targetPath = path.join(sampleUploadDir, d.filename);
+          if (!fs.existsSync(targetPath)) {
+            fs.writeFileSync(targetPath, d.buffer);
+          }
+        }
+      }
+      return {
+        seeded: false,
+        repairedHashes,
+        reason: 'Demo accounts already populated',
+      };
+    }
+  }
+
+  // Save links from any custom candidate verifications requested by demo recruiters
+  const customLinksByRecruiter = new Map();
+  if (preserveCustomUsers || !forceReset) {
+    for (const rec of recruiters) {
+      const linkedRows = db
+        .prepare(
+          `SELECT id FROM verifications
+           WHERE requested_by_user_id = ?
+             AND candidate_user_id NOT IN (${demoUserIds.map(() => '?').join(', ')})`
+        )
+        .all(rec.id, ...demoUserIds);
+      if (linkedRows.length > 0) {
+        customLinksByRecruiter.set(
+          rec.id,
+          linkedRows.map((row) => row.id)
+        );
+      }
+    }
+  }
+
+  if (forceReset && !preserveCustomUsers) {
+    db.exec(`
+      DELETE FROM audit_logs;
+      DELETE FROM documents;
+      DELETE FROM verifications;
+      DELETE FROM candidate_profiles;
+      DELETE FROM users;
+    `);
+  } else {
+    // Reset only demo records so custom newly-registered users persist across re-seeding
+    const userPlaceholders = demoUserIds.map(() => '?').join(', ');
+    const emailPlaceholders = demoEmails.map(() => '?').join(', ');
+    const verPlaceholders = demoVerificationIds.map(() => '?').join(', ');
+
+    db.prepare(`DELETE FROM verifications WHERE id IN (${verPlaceholders})`).run(
+      ...demoVerificationIds
+    );
+    if (demoPresetTokens.length > 0) {
+      const tokPlaceholders = demoPresetTokens.map(() => '?').join(', ');
+      db.prepare(`DELETE FROM verifications WHERE verification_token IN (${tokPlaceholders})`).run(
+        ...demoPresetTokens
+      );
+    }
+    db.prepare(
+      `DELETE FROM users WHERE id IN (${userPlaceholders}) OR LOWER(email) IN (${emailPlaceholders})`
+    ).run(...demoUserIds, ...demoEmails);
+  }
+
+  for (const rec of recruiters) {
+    db.prepare(`
+      INSERT INTO users (
+        id, email, password_hash, full_name, role, phone,
+        organization_name, organization_type, plan_tier,
+        verification_credits_used, verification_quota, api_key_preview,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'recruiter', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      rec.id,
+      rec.email,
+      passwordHash,
+      rec.fullName,
+      rec.phone,
+      rec.orgName,
+      rec.orgType,
+      rec.planTier,
+      rec.creditsUsed,
+      rec.quota,
+      rec.apiKey,
+      ts(0),
+      ts(0)
+    );
+
+    const linkedVerificationIds = customLinksByRecruiter.get(rec.id) || [];
+    for (const verId of linkedVerificationIds) {
+      db.prepare('UPDATE verifications SET requested_by_user_id = ? WHERE id = ?').run(
+        rec.id,
+        verId
+      );
+    }
+  }
 
   for (let idx = 0; idx < candidates.length; idx += 1) {
     const c = candidates[idx];
@@ -789,6 +877,7 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       averageConfidence: 0.94,
       checksPassed: fraud.checksPassed,
       totalChecks: fraud.totalChecks,
+      checkBreakdown: fraud.checkBreakdown,
       recommendation: fraud.recommendation,
       scannedAt: ts(idx + 2),
     };
@@ -805,13 +894,13 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       c.verificationId
     );
 
-    // Advance state machine cleanly to desired seeded state
+    // Advance status to match the demo case state
     if (c.targetStatus !== STATUS.PENDING) {
       await transitionVerification(db, {
         verificationId: c.verificationId,
         toStatus: STATUS.UNDER_REVIEW,
-        actor: { id: null, role: 'system', name: 'Job Verify AI OCR & Fraud Engine' },
-        reason: `Automated OCR & fraud check completed (Risk ${fraud.riskScore}/100 - ${fraud.riskLevel})`,
+        actor: { id: null, role: 'system', name: 'Job Verify AI' },
+        reason: `Automatic document check completed (Risk ${fraud.riskScore}/100 - ${fraud.riskLevel})`,
       });
     }
 
@@ -822,12 +911,12 @@ async function seedDatabase(db, { forceReset = false } = {}) {
         actor: {
           id: 'rec-padma-002',
           role: 'recruiter',
-          name: 'Job Verify Compliance Authority',
+          name: 'Padma Commercial Bank PLC',
         },
-        reason: 'All cross-document NID, academic & experience checks passed with low risk.',
-        reviewerNotes: 'Verified against Bangladeshi NID format & clean document forensics.',
+        reason: 'NID, academic, and work documents verified with low risk.',
+        reviewerNotes: 'All uploaded documents matched profile details.',
       });
-      // Preserve predictable preset token if provided
+      // Keep preset demo token
       if (c.presetToken) {
         db.prepare('UPDATE verifications SET verification_token = ? WHERE id = ?').run(
           c.presetToken,
@@ -839,10 +928,10 @@ async function seedDatabase(db, { forceReset = false } = {}) {
       await transitionVerification(db, {
         verificationId: c.verificationId,
         toStatus: STATUS.FLAGGED,
-        actor: { id: null, role: 'fraud-engine', name: 'Job Verify Fraud Detector' },
+        actor: { id: null, role: 'system', name: 'Document Check System' },
         reason:
-          'Auto-flagged: Adobe Photoshop metadata in Experience PDF, certificate name mismatch, and 17-digit NID birth-year discrepancy.',
-        reviewerNotes: 'Requires physical original document verification at Gazipur office.',
+          'Auto-flagged: Adobe Photoshop found in Experience PDF, certificate name mismatch, and NID birth-year mismatch.',
+        reviewerNotes: 'Needs manual check of original documents.',
       });
     } else if (c.targetStatus === STATUS.REJECTED) {
       await transitionVerification(db, {
@@ -853,8 +942,8 @@ async function seedDatabase(db, { forceReset = false } = {}) {
           role: 'recruiter',
           name: 'Padma Commercial Bank PLC',
         },
-        reason: 'Rejected due to impossible CGPA (4.85/4.00), graduation age anomaly, and PDF editor tampering.',
-        reviewerNotes: 'Confirmed academic record falsification.',
+        reason: 'Rejected due to invalid CGPA (4.85/4.00), graduation year mismatch, and edited PDF file.',
+        reviewerNotes: 'Document check failed.',
       });
     }
   }
@@ -863,8 +952,9 @@ async function seedDatabase(db, { forceReset = false } = {}) {
 }
 
 if (require.main === module) {
+  const wipeAll = process.argv.includes('--wipe');
   const db = getDb();
-  seedDatabase(db, { forceReset: true })
+  seedDatabase(db, { forceReset: true, preserveCustomUsers: !wipeAll })
     .then((result) => {
       console.log('Seed completed:', result);
       process.exit(0);

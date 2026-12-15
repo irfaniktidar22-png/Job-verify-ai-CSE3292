@@ -28,17 +28,17 @@ export default function CandidateDashboard() {
   const { setProfile: setAuthProfile } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('verification');
+  const [activeTab, setActiveTab] = useState('documents');
   const [selectedCaseId, setSelectedCaseId] = useState(null);
   const [copied, setCopied] = useState(false);
   const [printCase, setPrintCase] = useState(null);
-  const [toast, setToast] = useState('');
+  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  // Profile form state
   const [profileForm, setProfileForm] = useState(null);
   const [savingProfile, setSavingProfile] = useState(false);
-  const [submittingCase, setSubmittingCase] = useState(false);
+  const [verifyingCase, setVerifyingCase] = useState(false);
+  const [deletingDocId, setDeletingDocId] = useState('');
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -61,15 +61,15 @@ export default function CandidateDashboard() {
         currentEmployer: res.profile?.current_employer || '',
         yearsExperience: res.profile?.years_experience || 0,
       });
-      if (res.verifications?.length > 0 && !selectedCaseId) {
-        setSelectedCaseId(res.verifications[0].id);
+      if (res.verifications?.length > 0) {
+        setSelectedCaseId((prev) => prev || res.verifications[0].id);
       }
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [selectedCaseId, setAuthProfile]);
+  }, [setAuthProfile]);
 
   useEffect(() => {
     loadDashboard();
@@ -77,8 +77,8 @@ export default function CandidateDashboard() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-12 text-center text-sm text-slate-500">
-        Loading Candidate Verification Portal...
+      <div className="mx-auto max-w-5xl px-4 py-12 text-center text-sm text-gray-500">
+        Loading Candidate Dashboard...
       </div>
     );
   }
@@ -98,14 +98,14 @@ export default function CandidateDashboard() {
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setSavingProfile(true);
-    setToast('');
+    setMessage('');
     setError('');
     try {
       await apiRequest('/api/candidate/profile', {
         method: 'PUT',
         body: profileForm,
       });
-      setToast('Reusable Verified Profile updated across Bangladesh BD-64 registry.');
+      setMessage('Profile updated and risk checks refreshed.');
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -116,138 +116,163 @@ export default function CandidateDashboard() {
 
   const handleCreateVerification = async () => {
     setError('');
-    setToast('');
+    setMessage('');
     try {
       const res = await apiRequest('/api/candidate/verifications', {
         method: 'POST',
         body: {
-          targetRole: data?.profile?.headline || 'Verified Job Seeker',
-          organizationName: 'Reusable Candidate Profile',
+          targetRole: data?.profile?.headline || 'Job Seeker',
+          organizationName: 'My Verification Profile',
         },
       });
       setSelectedCaseId(res.verification.id);
-      setToast('New verification dossier initialized in PENDING state. Upload documents below.');
+      setActiveTab('documents');
+      setMessage('New verification request created. Add your documents below.');
       await loadDashboard();
     } catch (err) {
       setError(err.message);
     }
   };
 
-  const handleSubmitForReview = async (caseId) => {
-    setSubmittingCase(true);
+  const handleVerifyDocument = async (caseId) => {
+    setVerifyingCase(true);
     setError('');
-    setToast('');
+    setMessage('');
     try {
-      await apiRequest(`/api/candidate/verifications/${caseId}/submit`, { method: 'POST' });
-      setToast('AI OCR & Fraud Detection pipeline completed! Status updated.');
+      const res = await apiRequest(`/api/candidate/verifications/${caseId}/submit`, {
+        method: 'POST',
+      });
+      setMessage(`Verification check finished. Status: ${res.verification.status}.`);
       await loadDashboard();
     } catch (err) {
       setError(err.message);
     } finally {
-      setSubmittingCase(false);
+      setVerifyingCase(false);
+    }
+  };
+
+  const handleDeleteDocument = async (caseId, docId) => {
+    setDeletingDocId(docId);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/api/candidate/verifications/${caseId}/documents/${docId}`, {
+        method: 'DELETE',
+      });
+      setMessage('Document removed and Risk Score recalculated.');
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingDocId('');
     }
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
-      {/* Free Tier & Reusable Verified Badge Banner */}
-      <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-800 p-5 text-white shadow-sm sm:p-6">
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+      {/* Header Card */}
+      <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider">
-                Candidate Portal • 100% Free Forever (৳0)
+              <span className="rounded-md bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+                Candidate Dashboard
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold">
-                <MapPin className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2.5 py-0.5 text-xs text-gray-700">
+                <MapPin className="h-3 w-3 text-gray-500" />
                 {data?.profile?.district}, {data?.profile?.division}
               </span>
             </div>
-            <h1 className="mt-2 text-xl font-extrabold sm:text-2xl">
-              {data?.profile?.full_name}
-            </h1>
-            <p className="mt-0.5 text-xs text-emerald-100 sm:text-sm">
-              {data?.profile?.headline || 'Bangladeshi Job Seeker'} • NID:{' '}
-              <span className="font-mono">{data?.profile?.nid_number}</span>
+            <h1 className="mt-2 text-xl font-bold text-gray-900">{data?.profile?.full_name}</h1>
+            <p className="mt-0.5 text-xs text-gray-600">
+              {data?.profile?.headline || 'Candidate'} • NID:{' '}
+              <span className="font-mono font-medium">{data?.profile?.nid_number}</span>
             </p>
           </div>
 
           {badge?.active ? (
-            <div className="flex items-center gap-3 rounded-xl bg-white p-3 text-slate-900 shadow-lg">
+            <div className="flex items-center gap-3 rounded-xl border border-green-200 bg-green-50 p-3">
               {badge.qrDataUrl && (
-                <img src={badge.qrDataUrl} alt="Verified QR" className="h-16 w-16 rounded" />
+                <img
+                  src={badge.qrDataUrl}
+                  alt="Scan QR to Verify"
+                  className="h-16 w-16 rounded-md bg-white p-1"
+                />
               )}
               <div className="min-w-0">
-                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700">
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-green-800">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  REUSABLE VERIFIED PROFILE
+                  Verified Badge
                 </span>
-                <p className="font-mono text-xs font-bold text-slate-900">
+                <p className="font-mono text-xs font-bold text-gray-900">
                   {badge.verificationToken}
                 </p>
+                <p className="text-[11px] text-gray-600">Scan QR to Verify</p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={handleCopyVerifyUrl}
-                    className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                    className="inline-flex items-center gap-1 rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
                   >
-                    {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                    {copied ? 'Copied' : 'Share Link'}
+                    {copied ? (
+                      <Check className="h-3 w-3 text-green-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copied ? 'Copied' : 'Copy Link'}
                   </button>
                   <Link
                     to={`/verify/${badge.verificationToken}`}
-                    className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                    className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700"
                   >
                     <QrCode className="h-3 w-3" />
-                    Public Check
+                    Check QR / Token
                   </Link>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-white/20 bg-white/10 p-3.5 text-xs backdrop-blur-sm">
-              <p className="font-bold">Reusable Badge Not Sealed Yet</p>
-              <p className="mt-0.5 text-emerald-100">
-                Upload NID & credentials below to receive your free SHA-256 + QR Verified Badge.
-              </p>
+            <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
+              <p className="font-semibold text-gray-800">Not Verified Yet</p>
+              <p className="mt-0.5">Add your documents below to receive your verified QR badge.</p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Mobile-first Navigation Tabs */}
-      <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
+      {/* Navigation Tabs */}
+      <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm">
         <button
           type="button"
-          onClick={() => setActiveTab('verification')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
-            activeTab === 'verification'
-              ? 'bg-emerald-700 text-white'
-              : 'text-slate-600 hover:bg-slate-50'
+          onClick={() => setActiveTab('documents')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            activeTab === 'documents'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 hover:bg-gray-50'
           }`}
         >
           <FileText className="h-4 w-4" />
-          <span>Documents & Status</span>
+          <span>My Documents</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('profile')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
             activeTab === 'profile'
-              ? 'bg-emerald-700 text-white'
-              : 'text-slate-600 hover:bg-slate-50'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 hover:bg-gray-50'
           }`}
         >
           <User className="h-4 w-4" />
-          <span>Reusable Profile</span>
+          <span>My Profile</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('history')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
             activeTab === 'history'
-              ? 'bg-emerald-700 text-white'
-              : 'text-slate-600 hover:bg-slate-50'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 hover:bg-gray-50'
           }`}
         >
           <ListChecks className="h-4 w-4" />
@@ -255,39 +280,38 @@ export default function CandidateDashboard() {
         </button>
       </div>
 
-      {toast && (
-        <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">
-          {toast}
+      {message && (
+        <div className="mt-4 rounded-lg border border-green-200 bg-green-50 px-4 py-2.5 text-xs font-medium text-green-800">
+          {message}
         </div>
       )}
       {error && (
-        <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
           {error}
         </div>
       )}
 
-      {/* TAB 1: Active Verification & Document Upload */}
-      {activeTab === 'verification' && (
+      {/* TAB 1: My Documents */}
+      {activeTab === 'documents' && (
         <div className="mt-5 space-y-5">
           {!activeCase ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-              <p className="text-sm font-bold text-slate-900">No Verification Dossier Started Yet</p>
-              <p className="mt-1 text-xs text-slate-500">
-                Start your free reusable verification profile to upload NID, education & experience letters.
+            <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center">
+              <p className="text-sm font-semibold text-gray-900">No Verification Request Yet</p>
+              <p className="mt-1 text-xs text-gray-500">
+                Start a request to upload your NID, educational certificates, and experience letters.
               </p>
               <button
                 type="button"
                 onClick={handleCreateVerification}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
+                className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
               >
                 <PlusCircle className="h-4 w-4" />
-                Start Free Verification Dossier
+                Start Verification Request
               </button>
             </div>
           ) : (
             <>
-              {/* Active Case Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={activeCase.status} />
@@ -296,11 +320,11 @@ export default function CandidateDashboard() {
                       riskScore={activeCase.risk_score}
                     />
                   </div>
-                  <p className="mt-1.5 text-sm font-bold text-slate-900">
+                  <p className="mt-1.5 text-sm font-semibold text-gray-900">
                     {activeCase.organization_name} — {activeCase.target_role}
                   </p>
-                  <p className="text-xs text-slate-500">
-                    Case ID: <span className="font-mono">{activeCase.id.slice(0, 8)}</span> •
+                  <p className="text-xs text-gray-500">
+                    Request ID: <span className="font-mono">{activeCase.id.slice(0, 8)}</span> •
                     District: {activeCase.district}
                   </p>
                 </div>
@@ -309,29 +333,29 @@ export default function CandidateDashboard() {
                   <button
                     type="button"
                     onClick={() => setPrintCase(activeCase)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Summary Report
+                    Download Report
                   </button>
 
-                  {['PENDING', 'REJECTED'].includes(activeCase.status) && (
+                  {['PENDING', 'REJECTED', 'FLAGGED'].includes(activeCase.status) && (
                     <button
                       type="button"
-                      disabled={submittingCase}
-                      onClick={() => handleSubmitForReview(activeCase.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                      disabled={verifyingCase}
+                      onClick={() => handleVerifyDocument(activeCase.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {submittingCase ? 'Running AI Scan...' : 'Submit & Run Fraud Scan'}
+                      {verifyingCase ? 'Checking...' : 'Verify Document'}
                     </button>
                   )}
 
                   <Link
                     to={`/cases/${activeCase.id}`}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                    className="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
                   >
-                    Full Audit View
+                    View Details
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
@@ -342,8 +366,10 @@ export default function CandidateDashboard() {
               {activeCase.status !== 'VERIFIED' && (
                 <DocumentUploadCard
                   verificationId={activeCase.id}
-                  onUploaded={() => {
-                    setToast('Document uploaded, OCR extracted, and binary metadata scanned.');
+                  onUploaded={(updated) => {
+                    setMessage(
+                      `Document added. Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status || 'Updated'}).`
+                    );
                     loadDashboard();
                   }}
                 />
@@ -352,11 +378,20 @@ export default function CandidateDashboard() {
               <FraudFindingsPanel verification={activeCase} />
 
               <div className="space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Uploaded Documents & OCR Results ({activeCase.documents?.length || 0})
+                <h3 className="text-sm font-semibold text-gray-900">
+                  My Documents ({activeCase.documents?.length || 0})
                 </h3>
                 {(activeCase.documents || []).map((doc) => (
-                  <OcrExtractionCard key={doc.id} doc={doc} />
+                  <OcrExtractionCard
+                    key={doc.id}
+                    doc={doc}
+                    deleting={deletingDocId === doc.id}
+                    onDelete={
+                      activeCase.status !== 'VERIFIED'
+                        ? (docId) => handleDeleteDocument(activeCase.id, docId)
+                        : undefined
+                    }
+                  />
                 ))}
               </div>
             </>
@@ -364,34 +399,32 @@ export default function CandidateDashboard() {
         </div>
       )}
 
-      {/* TAB 2: Reusable Verified Profile Editor */}
+      {/* TAB 2: My Profile */}
       {activeTab === 'profile' && profileForm && (
         <form
           onSubmit={handleSaveProfile}
-          className="mt-5 space-y-4 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+          className="mt-5 space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
         >
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-base font-extrabold text-slate-900">
-              Reusable Candidate Profile (64-District BD Registry)
-            </h2>
-            <p className="text-xs text-slate-500">
-              Keep your NID, district, academic & employment summary accurate so OCR cross-checks pass cleanly.
+          <div className="border-b border-gray-100 pb-3">
+            <h2 className="text-base font-semibold text-gray-900">My Profile</h2>
+            <p className="text-xs text-gray-500">
+              Keep your name, NID, date of birth, and education accurate so document checks match cleanly.
             </p>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Full Name</label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">Full Name</label>
               <input
                 type="text"
                 required
                 value={profileForm.fullName}
                 onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-medium text-gray-700">
                 NID Number (10, 13, or 17 digits)
               </label>
               <input
@@ -399,27 +432,27 @@ export default function CandidateDashboard() {
                 required
                 value={profileForm.nidNumber}
                 onChange={(e) => setProfileForm({ ...profileForm, nidNumber: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Date of Birth</label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">Date of Birth</label>
               <input
                 type="date"
                 required
                 value={profileForm.dateOfBirth}
                 onChange={(e) => setProfileForm({ ...profileForm, dateOfBirth: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Mobile Phone</label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">Phone Number</label>
               <input
                 type="text"
                 required
                 value={profileForm.phone}
                 onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
 
@@ -429,18 +462,16 @@ export default function CandidateDashboard() {
             />
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Professional Headline
-              </label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">Job Title</label>
               <input
                 type="text"
                 value={profileForm.headline}
                 onChange={(e) => setProfileForm({ ...profileForm, headline: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-medium text-gray-700">
                 Highest Education
               </label>
               <input
@@ -449,12 +480,12 @@ export default function CandidateDashboard() {
                 onChange={(e) =>
                   setProfileForm({ ...profileForm, highestEducation: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Institution / University
+              <label className="mb-1 block text-xs font-medium text-gray-700">
+                University / College
               </label>
               <input
                 type="text"
@@ -462,32 +493,30 @@ export default function CandidateDashboard() {
                 onChange={(e) =>
                   setProfileForm({ ...profileForm, institutionName: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Graduation Year
-              </label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">Passing Year</label>
               <input
                 type="number"
                 value={profileForm.graduationYear}
                 onChange={(e) => setProfileForm({ ...profileForm, graduationYear: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">GPA / CGPA</label>
+              <label className="mb-1 block text-xs font-medium text-gray-700">GPA / CGPA</label>
               <input
                 type="text"
                 value={profileForm.gpaOrCgpa}
                 onChange={(e) => setProfileForm({ ...profileForm, gpaOrCgpa: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Current / Latest Employer
+              <label className="mb-1 block text-xs font-medium text-gray-700">
+                Current / Previous Company
               </label>
               <input
                 type="text"
@@ -495,7 +524,7 @@ export default function CandidateDashboard() {
                 onChange={(e) =>
                   setProfileForm({ ...profileForm, currentEmployer: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
           </div>
@@ -503,44 +532,44 @@ export default function CandidateDashboard() {
           <button
             type="submit"
             disabled={savingProfile}
-            className="rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+            className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
           >
-            {savingProfile ? 'Saving Profile...' : 'Save Reusable Profile'}
+            {savingProfile ? 'Saving...' : 'Save Profile'}
           </button>
         </form>
       )}
 
-      {/* TAB 3: All Verification Requests */}
+      {/* TAB 3: Requests */}
       {activeTab === 'history' && (
         <div className="mt-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Verification Dossiers</h2>
+            <h2 className="text-sm font-semibold text-gray-900">All Verification Requests</h2>
             <button
               type="button"
               onClick={handleCreateVerification}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
             >
               <PlusCircle className="h-3.5 w-3.5" />
-              New Dossier
+              New Request
             </button>
           </div>
 
           {verifications.map((v) => (
             <div
               key={v.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
             >
               <div>
                 <div className="flex items-center gap-2">
                   <StatusBadge status={v.status} size="sm" />
                   <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
                 </div>
-                <p className="mt-1.5 text-sm font-bold text-slate-900">
+                <p className="mt-1.5 text-sm font-semibold text-gray-900">
                   {v.organization_name} — {v.target_role}
                 </p>
-                <p className="text-xs text-slate-500">
-                  {v.district}, {v.division} • {v.documents?.length || 0} doc(s) •{' '}
-                  {v.verification_token || 'Token Pending'}
+                <p className="text-xs text-gray-500">
+                  {v.district}, {v.division} • {v.documents?.length || 0} document(s) •{' '}
+                  {v.verification_token || 'Token not issued yet'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -548,17 +577,17 @@ export default function CandidateDashboard() {
                   type="button"
                   onClick={() => {
                     setSelectedCaseId(v.id);
-                    setActiveTab('verification');
+                    setActiveTab('documents');
                   }}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
                 >
-                  Open Here
+                  Open
                 </button>
                 <Link
                   to={`/cases/${v.id}`}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                  className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
                 >
-                  Inspect
+                  View Details
                 </Link>
               </div>
             </div>

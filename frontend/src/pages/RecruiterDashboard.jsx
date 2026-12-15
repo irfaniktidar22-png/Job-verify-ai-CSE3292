@@ -6,9 +6,6 @@ import {
   Search,
   MapPin,
   CreditCard,
-  ShieldCheck,
-  AlertTriangle,
-  Users,
   Printer,
   ArrowRight,
   X,
@@ -17,7 +14,7 @@ import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import DistrictSelector from '../components/DistrictSelector';
-import MonetizationPlans from '../components/MonetizationPlans';
+import AccountPlans from '../components/AccountPlans';
 import PrintableReportModal from '../components/PrintableReportModal';
 
 export default function RecruiterDashboard() {
@@ -26,14 +23,13 @@ export default function RecruiterDashboard() {
   const [districtCoverage, setDistrictCoverage] = useState(null);
   const [activeTab, setActiveTab] = useState('queue');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  // Filters
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [districtFilter, setDistrictFilter] = useState('ALL');
   const [riskFilter, setRiskFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Modals
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [printReportData, setPrintReportData] = useState(null);
   const [reqForm, setReqForm] = useState({
@@ -42,7 +38,7 @@ export default function RecruiterDashboard() {
     nidNumber: '',
     dateOfBirth: '1997-04-12',
     district: 'Dhaka',
-    targetRole: 'Branch Operations Officer',
+    targetRole: 'Software Engineer',
   });
   const [reqError, setReqError] = useState('');
   const [submittingReq, setSubmittingReq] = useState(false);
@@ -61,8 +57,9 @@ export default function RecruiterDashboard() {
       ]);
       setDashboard(recRes);
       setDistrictCoverage(distRes);
-    } catch {
-      // handled cleanly
+      setError('');
+    } catch (err) {
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -88,7 +85,7 @@ export default function RecruiterDashboard() {
         nidNumber: '',
         dateOfBirth: '1997-04-12',
         district: 'Dhaka',
-        targetRole: 'Branch Operations Officer',
+        targetRole: 'Software Engineer',
       });
       await loadDashboard();
     } catch (err) {
@@ -98,15 +95,19 @@ export default function RecruiterDashboard() {
     }
   };
 
-  const handleOpenQuickPrint = async (id) => {
-    const res = await apiRequest(`/api/verifications/${id}`);
-    setPrintReportData(res.verification);
+  const handleOpenReport = async (id) => {
+    try {
+      const res = await apiRequest(`/api/verifications/${id}`);
+      setPrintReportData(res.verification);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-7xl px-4 py-12 text-center text-sm text-slate-500">
-        Loading Organization Verification Portal...
+      <div className="mx-auto max-w-6xl px-4 py-12 text-center text-sm text-gray-500">
+        Loading Recruiter Dashboard...
       </div>
     );
   }
@@ -114,25 +115,34 @@ export default function RecruiterDashboard() {
   const stats = dashboard?.stats || {};
   const recruiter = dashboard?.recruiter;
 
+  const statusChips = [
+    ['ALL', `All (${stats.total || 0})`],
+    ['PENDING', `Pending (${stats.pending || 0})`],
+    ['UNDER_REVIEW', `Under Review (${stats.underReview || 0})`],
+    ['VERIFIED', `Verified (${stats.verified || 0})`],
+    ['FLAGGED', `Flagged (${stats.flagged || 0})`],
+    ['REJECTED', `Rejected (${stats.rejected || 0})`],
+  ];
+
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-      {/* Organization Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-900 text-white">
-            <Building2 className="h-6 w-6" />
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      {/* Header Card */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-600 text-white">
+            <Building2 className="h-5 w-5" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold text-slate-900">
-                {recruiter?.organization_name}
+              <h1 className="text-lg font-bold text-gray-900">
+                {recruiter?.organization_name || 'Recruiter Dashboard'}
               </h1>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                {recruiter?.plan_tier}
+              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                Recruiter Dashboard
               </span>
             </div>
-            <p className="text-xs text-slate-500">
-              {recruiter?.organization_type} • Credits Used: {recruiter?.verification_credits_used} /{' '}
+            <p className="text-xs text-gray-500">
+              {recruiter?.organization_type} • Checks Used: {recruiter?.verification_credits_used} /{' '}
               {recruiter?.verification_quota}
             </p>
           </div>
@@ -141,134 +151,132 @@ export default function RecruiterDashboard() {
         <button
           type="button"
           onClick={() => setShowRequestModal(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
         >
           <Plus className="h-4 w-4" />
-          Request Candidate Verification
+          Request Verification
         </button>
       </div>
 
-      {/* KPI Strip */}
+      {error && (
+        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* Summary Stats */}
       <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-            <Users className="h-3.5 w-3.5" />
-            Total Verifications
-          </span>
-          <p className="mt-1 text-2xl font-extrabold text-slate-900">{stats.total || 0}</p>
+        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          <span className="text-xs text-gray-500">Total Requests</span>
+          <p className="mt-1 text-2xl font-bold text-gray-900">{stats.total || 0}</p>
         </div>
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Verified Sealed
-          </span>
-          <p className="mt-1 text-2xl font-extrabold text-emerald-900">{stats.verified || 0}</p>
+        <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+          <span className="text-xs font-medium text-green-800">Verified</span>
+          <p className="mt-1 text-2xl font-bold text-green-900">{stats.verified || 0}</p>
         </div>
-        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
-          <span className="text-xs font-semibold text-amber-800">Pending / Under Review</span>
-          <p className="mt-1 text-2xl font-extrabold text-amber-900">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+          <span className="text-xs font-medium text-amber-800">Pending / Under Review</span>
+          <p className="mt-1 text-2xl font-bold text-amber-900">
             {(stats.pending || 0) + (stats.underReview || 0)}
           </p>
         </div>
-        <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-rose-800">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Flagged / Rejected
-          </span>
-          <p className="mt-1 text-2xl font-extrabold text-rose-900">
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4">
+          <span className="text-xs font-medium text-red-800">Flagged / Rejected</span>
+          <p className="mt-1 text-2xl font-bold text-red-900">
             {(stats.flagged || 0) + (stats.rejected || 0)}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-            <MapPin className="h-3.5 w-3.5 text-emerald-700" />
-            BD District Coverage
-          </span>
-          <p className="mt-1 text-2xl font-extrabold text-slate-900">
-            {stats.districtsCovered || 0} <span className="text-sm font-semibold text-slate-400">/ 64</span>
+        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          <span className="text-xs text-gray-500">Districts Covered</span>
+          <p className="mt-1 text-2xl font-bold text-gray-900">
+            {stats.districtsCovered || 0}{' '}
+            <span className="text-sm font-normal text-gray-400">/ 64</span>
           </p>
         </div>
       </div>
 
-      {/* Portal Tabs */}
-      <div className="mt-5 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      {/* Tabs */}
+      <div className="mt-5 flex flex-wrap gap-2 border-b border-gray-200 pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('queue')}
-          className={`rounded-lg px-4 py-2 text-xs font-bold transition ${
+          className={`rounded-lg px-4 py-2 text-xs font-medium transition ${
             activeTab === 'queue'
-              ? 'bg-emerald-700 text-white'
-              : 'bg-white text-slate-700 hover:bg-slate-100'
+              ? 'bg-blue-600 text-white'
+              : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
           }`}
         >
-          Verification Pipeline & Filters
+          Verification Requests
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('districts')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium transition ${
             activeTab === 'districts'
-              ? 'bg-emerald-700 text-white'
-              : 'bg-white text-slate-700 hover:bg-slate-100'
+              ? 'bg-blue-600 text-white'
+              : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
           }`}
         >
           <MapPin className="h-3.5 w-3.5" />
-          64 Districts Coverage
+          Districts (64)
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('plans')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium transition ${
             activeTab === 'plans'
-              ? 'bg-emerald-700 text-white'
-              : 'bg-white text-slate-700 hover:bg-slate-100'
+              ? 'bg-blue-600 text-white'
+              : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
           }`}
         >
           <CreditCard className="h-3.5 w-3.5" />
-          Monetization, B2B Plans & API
+          Service Plans
         </button>
       </div>
 
-      {/* TAB 1: Queue & Filters */}
+      {/* TAB 1: Verification Requests */}
       {activeTab === 'queue' && (
         <div className="mt-5 space-y-4">
-          <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-12">
-            <div className="relative md:col-span-4">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          {/* Quick Status Pills */}
+          <div className="flex flex-wrap gap-2">
+            {statusChips.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  statusFilter === key
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm md:grid-cols-12">
+            <div className="relative md:col-span-5">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search name, token, NID, role..."
-                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs focus:border-emerald-600 focus:outline-none"
+                placeholder="Search candidate name, token, NID, or role..."
+                className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-xs focus:border-blue-500 focus:outline-none"
               />
             </div>
 
-            <div className="md:col-span-2">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-800"
-              >
-                <option value="ALL">All Statuses</option>
-                <option value="PENDING">PENDING</option>
-                <option value="UNDER_REVIEW">UNDER_REVIEW</option>
-                <option value="VERIFIED">VERIFIED</option>
-                <option value="FLAGGED">FLAGGED</option>
-                <option value="REJECTED">REJECTED</option>
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
+            <div className="md:col-span-3">
               <select
                 value={riskFilter}
                 onChange={(e) => setRiskFilter(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-800"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs text-gray-800"
               >
                 <option value="ALL">All Risk Levels</option>
-                <option value="LOW">LOW Risk</option>
-                <option value="MEDIUM">MEDIUM Risk</option>
-                <option value="HIGH">HIGH Risk</option>
+                <option value="LOW">Low Risk</option>
+                <option value="MEDIUM">Medium Risk</option>
+                <option value="HIGH">High Risk</option>
               </select>
             </div>
 
@@ -281,40 +289,37 @@ export default function RecruiterDashboard() {
             />
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <table className="min-w-full divide-y divide-gray-200 text-left text-xs">
+                <thead className="bg-gray-50 font-semibold text-gray-600">
                   <tr>
-                    <th className="px-4 py-3">Candidate & NID</th>
-                    <th className="px-4 py-3">District / Division</th>
-                    <th className="px-4 py-3">Target Role & Org</th>
+                    <th className="px-4 py-3">Candidate</th>
+                    <th className="px-4 py-3">Role &amp; District</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Fraud Risk</th>
+                    <th className="px-4 py-3">Risk Score</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-gray-100">
                   {(dashboard?.verifications || []).map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-50/80">
+                    <tr key={v.id} className="hover:bg-gray-50">
                       <td className="px-4 py-3.5">
-                        <p className="text-sm font-bold text-slate-900">{v.full_name}</p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          NID: {v.nid_masked} • {v.document_count} doc(s)
+                        <p className="text-sm font-semibold text-gray-900">{v.full_name}</p>
+                        <p className="font-mono text-[11px] text-gray-500">
+                          NID: {v.nid_masked} • {v.document_count} file(s)
                         </p>
                       </td>
                       <td className="px-4 py-3.5">
-                        <p className="font-semibold text-slate-900">{v.district}</p>
-                        <p className="text-[11px] text-slate-500">{v.division} Division</p>
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <p className="font-semibold text-slate-900">{v.target_role}</p>
-                        <p className="text-[11px] text-slate-500">{v.organization_name}</p>
+                        <p className="font-medium text-gray-900">{v.target_role}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {v.district}, {v.division} • {v.organization_name}
+                        </p>
                       </td>
                       <td className="px-4 py-3.5">
                         <StatusBadge status={v.status} size="sm" />
                         {v.verification_token && (
-                          <p className="mt-1 font-mono text-[10px] font-bold text-emerald-700">
+                          <p className="mt-1 font-mono text-[11px] font-medium text-blue-700">
                             {v.verification_token}
                           </p>
                         )}
@@ -326,15 +331,16 @@ export default function RecruiterDashboard() {
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => handleOpenQuickPrint(v.id)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100"
-                            title="Summary Report / Print"
+                            onClick={() => handleOpenReport(v.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            title="Download Report"
                           >
                             <Printer className="h-3.5 w-3.5" />
+                            Report
                           </button>
                           <Link
                             to={`/cases/${v.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
                           >
                             Review
                             <ArrowRight className="h-3 w-3" />
@@ -345,8 +351,8 @@ export default function RecruiterDashboard() {
                   ))}
                   {(dashboard?.verifications || []).length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                        No verification cases match your active filters.
+                      <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
+                        No verification requests match your filters.
                       </td>
                     </tr>
                   )}
@@ -357,17 +363,17 @@ export default function RecruiterDashboard() {
         </div>
       )}
 
-      {/* TAB 2: All 64 Districts Breakdown */}
+      {/* TAB 2: All 64 Districts */}
       {activeTab === 'districts' && (
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           {(districtCoverage?.divisions || []).map((div) => (
-            <div key={div.division} className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-base font-extrabold text-slate-900">
+            <div key={div.division} className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <h3 className="text-base font-semibold text-gray-900">
                   {div.division} Division ({div.districtCount} Districts)
                 </h3>
-                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-                  {div.verifiedCases} Verified / {div.totalCases} Cases
+                <span className="rounded-md bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+                  {div.verifiedCases} Verified / {div.totalCases} Total
                 </span>
               </div>
               <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -381,15 +387,15 @@ export default function RecruiterDashboard() {
                     }}
                     className={`rounded-lg border p-2 text-left transition ${
                       d.stats.total > 0
-                        ? 'border-emerald-200 bg-emerald-50/50 hover:bg-emerald-100'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                        ? 'border-blue-200 bg-blue-50 hover:bg-blue-100'
+                        : 'border-gray-200 bg-gray-50 hover:bg-gray-100'
                     }`}
                   >
-                    <p className="text-xs font-bold text-slate-900">{d.name}</p>
-                    <p className="text-[10px] text-slate-500">
+                    <p className="text-xs font-semibold text-gray-900">{d.name}</p>
+                    <p className="text-[11px] text-gray-500">
                       {d.stats.total > 0
                         ? `${d.stats.total} case(s) • ${d.stats.verified} verified`
-                        : d.hub.split(',')[0]}
+                        : '0 cases'}
                     </p>
                   </button>
                 ))}
@@ -399,10 +405,10 @@ export default function RecruiterDashboard() {
         </div>
       )}
 
-      {/* TAB 3: Monetization & API Preview */}
+      {/* TAB 3: Service Plans */}
       {activeTab === 'plans' && (
         <div className="mt-5">
-          <MonetizationPlans
+          <AccountPlans
             plans={dashboard?.plans || []}
             currentUser={recruiter}
             onPlanUpdated={(updatedUser) => {
@@ -415,27 +421,24 @@ export default function RecruiterDashboard() {
 
       {/* Request Verification Modal */}
       {showRequestModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Request Candidate Verification
-              </h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-gray-200 bg-white p-6 shadow-lg">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <h2 className="text-base font-bold text-gray-900">Request Candidate Verification</h2>
               <button
                 type="button"
                 onClick={() => setShowRequestModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-md p-1 text-gray-400 hover:bg-gray-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="mt-2 text-xs text-slate-500">
-              Enter an existing candidate&apos;s email/NID to reuse their profile, or invite a new
-              candidate across any of Bangladesh&apos;s 64 districts.
+            <p className="mt-2 text-xs text-gray-500">
+              Enter an existing candidate&apos;s email or NID, or invite a new candidate to submit documents.
             </p>
 
             {reqError && (
-              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
                 {reqError}
               </div>
             )}
@@ -443,7 +446,7 @@ export default function RecruiterDashboard() {
             <form onSubmit={handleRequestSubmit} className="mt-4 space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  <label className="mb-1 block text-xs font-medium text-gray-700">
                     Candidate Email *
                   </label>
                   <input
@@ -452,43 +455,39 @@ export default function RecruiterDashboard() {
                     value={reqForm.candidateEmail}
                     onChange={(e) => setReqForm({ ...reqForm, candidateEmail: e.target.value })}
                     placeholder="candidate@example.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Candidate Full Name
-                  </label>
+                  <label className="mb-1 block text-xs font-medium text-gray-700">Full Name</label>
                   <input
                     type="text"
                     value={reqForm.candidateName}
                     onChange={(e) => setReqForm({ ...reqForm, candidateName: e.target.value })}
-                    placeholder="Required if inviting new"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    placeholder="Required for new candidate"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    NID Number
-                  </label>
+                  <label className="mb-1 block text-xs font-medium text-gray-700">NID Number</label>
                   <input
                     type="text"
                     value={reqForm.nidNumber}
                     onChange={(e) => setReqForm({ ...reqForm, nidNumber: e.target.value })}
                     placeholder="10, 13, or 17 digits"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Target Job Role *
+                  <label className="mb-1 block text-xs font-medium text-gray-700">
+                    Job Role *
                   </label>
                   <input
                     type="text"
                     required
                     value={reqForm.targetRole}
                     onChange={(e) => setReqForm({ ...reqForm, targetRole: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs"
                   />
                 </div>
               </div>
@@ -502,16 +501,16 @@ export default function RecruiterDashboard() {
                 <button
                   type="button"
                   onClick={() => setShowRequestModal(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700"
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-xs font-medium text-gray-700"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submittingReq}
-                  className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                 >
-                  {submittingReq ? 'Creating...' : 'Create Verification Request'}
+                  {submittingReq ? 'Creating...' : 'Send Request'}
                 </button>
               </div>
             </form>

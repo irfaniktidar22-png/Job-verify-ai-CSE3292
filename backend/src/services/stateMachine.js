@@ -28,8 +28,8 @@ function recordAuditLog(db, {
   toStatus,
   actorId = null,
   actorRole = 'system',
-  actorName = 'Job Verify AI Pipeline',
-  actionType = 'STATUS_TRANSITION',
+  actorName = 'Job Verify AI',
+  actionType = 'STATUS_UPDATED',
   reason = '',
   metadata = {},
   createdAt = new Date().toISOString(),
@@ -60,7 +60,7 @@ function recordAuditLog(db, {
 async function transitionVerification(db, {
   verificationId,
   toStatus,
-  actor = { id: null, role: 'system', name: 'Job Verify AI Engine' },
+  actor = { id: null, role: 'system', name: 'Job Verify AI' },
   reason = '',
   metadata = {},
   reviewerNotes = null,
@@ -87,7 +87,7 @@ async function transitionVerification(db, {
   if (!canTransition(current.status, toStatus)) {
     const allowed = ALLOWED_TRANSITIONS[current.status] || [];
     const err = new Error(
-      `Invalid state transition: ${current.status} -> ${toStatus}. Allowed next states: ${allowed.join(', ') || 'none'}`
+      `Cannot change status from ${current.status} to ${toStatus}. Allowed next steps: ${allowed.join(', ') || 'none'}`
     );
     err.statusCode = 409;
     throw err;
@@ -141,9 +141,9 @@ async function transitionVerification(db, {
     toStatus,
     actorId: actor?.id || null,
     actorRole: actor?.role || 'system',
-    actorName: actor?.name || 'Job Verify AI Engine',
-    actionType: 'STATUS_TRANSITION',
-    reason: reason || `Transitioned from ${current.status} to ${toStatus}`,
+    actorName: actor?.name || 'Job Verify AI',
+    actionType: 'STATUS_UPDATED',
+    reason: reason || `Status changed from ${current.status} to ${toStatus}`,
     metadata,
     createdAt: now,
   });
@@ -161,10 +161,10 @@ async function transitionVerification(db, {
       fromStatus: toStatus,
       toStatus,
       actorId: actor?.id || null,
-      actorRole: 'crypto-engine',
-      actorName: 'SHA-256 & QR Trust Authority',
-      actionType: 'CRYPTO_SEALED',
-      reason: `Issued verification token ${sealed.verificationToken} with SHA-256 fingerprint`,
+      actorRole: 'system',
+      actorName: 'QR & Hash Generator',
+      actionType: 'QR_GENERATED',
+      reason: `Created verification token ${sealed.verificationToken} with SHA-256 hash`,
       metadata: {
         verificationToken: sealed.verificationToken,
         payloadSha256: sealed.payloadSha256,

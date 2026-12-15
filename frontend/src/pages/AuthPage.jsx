@@ -1,23 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ShieldCheck, Sparkles, UserCheck, Building2, ArrowRight } from 'lucide-react';
+import React, { useEffect, useState, useCallback } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ShieldCheck, UserCheck, Building2, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import DistrictSelector from '../components/DistrictSelector';
 import { StatusBadge } from '../components/StatusBadge';
 
 export default function AuthPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { login, register } = useAuth();
+  const { user, login, register } = useAuth();
 
   const [mode, setMode] = useState(searchParams.get('mode') === 'register' ? 'register' : 'login');
-  const [role, setRole] = useState(searchParams.get('role') === 'recruiter' ? 'recruiter' : 'candidate');
+  const [role, setRole] = useState(
+    searchParams.get('role') === 'recruiter' ? 'recruiter' : 'candidate'
+  );
   const [demoAccounts, setDemoAccounts] = useState([]);
+  const [loadingDemo, setLoadingDemo] = useState(true);
+  const [demoError, setDemoError] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
-  // Form states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -29,10 +33,45 @@ export default function AuthPage() {
   const [organizationType, setOrganizationType] = useState('Bank / Financial Institution');
 
   useEffect(() => {
-    apiRequest('/api/auth/demo-accounts')
-      .then((res) => setDemoAccounts(res.accounts || []))
-      .catch(() => {});
+    const paramMode = searchParams.get('mode');
+    if (paramMode === 'register' || paramMode === 'login') {
+      setMode(paramMode);
+      setError('');
+    }
+    const paramRole = searchParams.get('role');
+    if (paramRole === 'candidate' || paramRole === 'recruiter') {
+      setRole(paramRole);
+    }
+  }, [searchParams]);
+
+  const loadDemoAccounts = useCallback(async (attempt = 0) => {
+    setLoadingDemo(true);
+    setDemoError('');
+    try {
+      const res = await apiRequest('/api/auth/demo-accounts');
+      setDemoAccounts(res.accounts || []);
+      setLoadingDemo(false);
+    } catch {
+      if (attempt < 2) {
+        setTimeout(() => loadDemoAccounts(attempt + 1), 700);
+      } else {
+        setDemoError('Could not load demo accounts. Check that the backend server is running.');
+        setLoadingDemo(false);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    loadDemoAccounts(0);
+  }, [loadDemoAccounts]);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('mode', nextMode);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const redirectByRole = (userRole) => {
     navigate(userRole === 'recruiter' ? '/recruiter' : '/candidate');
@@ -70,6 +109,9 @@ export default function AuthPage() {
 
   const handleDemoLogin = async (demoEmail) => {
     setError('');
+    setMode('login');
+    setEmail(demoEmail);
+    setPassword('Demo@1234');
     setSubmitting(true);
     try {
       const res = await login(demoEmail, 'Demo@1234');
@@ -82,83 +124,98 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="grid gap-8 lg:grid-cols-12">
+    <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+      {user && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
+          <span>
+            Signed in as <strong>{user.full_name}</strong> ({user.email}). Logging in or registering
+            below will switch to that account.
+          </span>
+          <Link
+            to={user.role === 'recruiter' ? '/recruiter' : '/candidate'}
+            className="rounded-md bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700"
+          >
+            Go to {user.role === 'recruiter' ? 'Recruiter Dashboard' : 'Candidate Dashboard'}
+          </Link>
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Login / Register Form */}
         <div className="lg:col-span-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            <div className="flex items-center gap-2 text-emerald-800">
-              <ShieldCheck className="h-6 w-6" />
-              <h1 className="text-xl font-extrabold text-slate-900">
-                {mode === 'login' ? 'Sign In to Job Verify AI' : 'Create Free Verification Account'}
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
+            <div className="flex items-center gap-2 text-blue-700">
+              <ShieldCheck className="h-5 w-5" />
+              <h1 className="text-lg font-bold text-gray-900">
+                {mode === 'login' ? 'Login' : 'Register'}
               </h1>
             </div>
 
-            <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+            <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-lg bg-gray-100 p-1">
               <button
                 type="button"
-                onClick={() => setMode('login')}
-                className={`rounded-lg py-2 text-xs font-bold transition ${
-                  mode === 'login' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                onClick={() => switchMode('login')}
+                className={`rounded-md py-2 text-xs font-medium ${
+                  mode === 'login' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
                 }`}
               >
-                Log In
+                Login
               </button>
               <button
                 type="button"
-                onClick={() => setMode('register')}
-                className={`rounded-lg py-2 text-xs font-bold transition ${
-                  mode === 'register' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                onClick={() => switchMode('register')}
+                className={`rounded-md py-2 text-xs font-medium ${
+                  mode === 'register' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
                 }`}
               >
-                Sign Up
+                Register
               </button>
             </div>
 
             {error && (
-              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+              <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                 {error}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
               {mode === 'register' && (
                 <>
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                      Select Account Type
+                    <label className="mb-1.5 block text-xs font-medium text-gray-700">
+                      Account Type
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setRole('candidate')}
-                        className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold ${
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium ${
                           role === 'candidate'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
-                            : 'border-slate-200 text-slate-600'
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-gray-300 text-gray-600'
                         }`}
                       >
                         <UserCheck className="h-4 w-4" />
-                        Job Seeker (Free)
+                        Candidate
                       </button>
                       <button
                         type="button"
                         onClick={() => setRole('recruiter')}
-                        className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold ${
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium ${
                           role === 'recruiter'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
-                            : 'border-slate-200 text-slate-600'
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-gray-300 text-gray-600'
                         }`}
                       >
                         <Building2 className="h-4 w-4" />
-                        Recruiter / Org
+                        Recruiter
                       </button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      Full Name (As on NID)
+                    <label className="mb-1 block text-xs font-medium text-gray-700">
+                      Full Name (as on NID)
                     </label>
                     <input
                       type="text"
@@ -166,42 +223,58 @@ export default function AuthPage() {
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="e.g. Md. Tanvir Rahman"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
                     />
                   </div>
                 </>
               )}
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Email Address</label>
+                <label className="mb-1 block text-xs font-medium text-gray-700">Email</label>
                 <input
                   type="email"
                   required
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (error) setError('');
+                  }}
                   placeholder="name@example.com"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-                />
+                <label className="mb-1 block text-xs font-medium text-gray-700">Password</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) setError('');
+                    }}
+                    placeholder="At least 6 characters"
+                    className="w-full rounded-lg border border-gray-300 py-2 pl-3 pr-10 text-sm focus:border-blue-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-2 text-gray-400 hover:text-gray-600"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
 
               {mode === 'register' && role === 'candidate' && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      NID Number (10 / 13 / 17 digits)
+                    <label className="mb-1 block text-xs font-medium text-gray-700">
+                      NID Number (10, 13, or 17 digits)
                     </label>
                     <input
                       type="text"
@@ -209,11 +282,11 @@ export default function AuthPage() {
                       value={nidNumber}
                       onChange={(e) => setNidNumber(e.target.value)}
                       placeholder="e.g. 5510928374"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-blue-500 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    <label className="mb-1 block text-xs font-medium text-gray-700">
                       Date of Birth
                     </label>
                     <input
@@ -221,7 +294,7 @@ export default function AuthPage() {
                       required
                       value={dateOfBirth}
                       onChange={(e) => setDateOfBirth(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
                     />
                   </div>
                   <DistrictSelector
@@ -235,8 +308,8 @@ export default function AuthPage() {
               {mode === 'register' && role === 'recruiter' && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      Organization Name
+                    <label className="mb-1 block text-xs font-medium text-gray-700">
+                      Company / Organization Name
                     </label>
                     <input
                       type="text"
@@ -244,17 +317,17 @@ export default function AuthPage() {
                       value={organizationName}
                       onChange={(e) => setOrganizationName(e.target.value)}
                       placeholder="e.g. Meghna Bank PLC"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    <label className="mb-1 block text-xs font-medium text-gray-700">
                       Organization Type
                     </label>
                     <select
                       value={organizationType}
                       onChange={(e) => setOrganizationType(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
                     >
                       <option>Bank / Financial Institution</option>
                       <option>RMG / Manufacturing Factory</option>
@@ -269,78 +342,87 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
               >
-                {submitting
-                  ? 'Please wait...'
-                  : mode === 'login'
-                    ? 'Sign In'
-                    : 'Create Account & Continue'}
-                <ArrowRight className="h-4 w-4" />
+                {submitting ? 'Please wait...' : mode === 'login' ? 'Login' : 'Register'}
               </button>
             </form>
           </div>
         </div>
 
-        {/* Right: Defense Demo One-Click Switcher */}
+        {/* Right: Quick Demo Accounts */}
         <div className="lg:col-span-6">
-          <div className="rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center gap-2 text-emerald-800">
-              <Sparkles className="h-5 w-5" />
-              <h2 className="text-base font-extrabold text-slate-900">
-                CSE 3292 Live Defense Quick-Login Accounts
-              </h2>
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-gray-900">Demo Accounts (Quick Login)</h2>
+              <button
+                type="button"
+                onClick={() => loadDemoAccounts(0)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-gray-800"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingDemo ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
             </div>
-            <p className="mt-1 text-xs text-slate-600">
-              Click any pre-seeded Bangladeshi account below to jump straight into either dashboard
-              (Password for all demo accounts:{' '}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold">
+            <p className="mt-1 text-xs text-gray-600">
+              Click any sample account to log in directly (Password:{' '}
+              <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono font-semibold">
                 Demo@1234
               </code>
               ).
             </p>
 
-            <div className="mt-4 space-y-2.5">
-              {demoAccounts.map((acc) => (
-                <button
-                  key={acc.id}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleDemoLogin(acc.email)}
-                  className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-left transition hover:border-emerald-400 hover:bg-emerald-50/60"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                          acc.role === 'recruiter'
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-emerald-700 text-white'
-                        }`}
-                      >
-                        {acc.role}
-                      </span>
-                      <span className="truncate text-sm font-bold text-slate-900">
-                        {acc.role === 'recruiter' ? acc.organization_name : acc.full_name}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                      {acc.email} •{' '}
-                      {acc.role === 'recruiter'
-                        ? `${acc.organization_type} (${acc.plan_tier})`
-                        : `${acc.district}, ${acc.division}`}
-                    </p>
-                  </div>
+            {demoError && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                {demoError}
+              </div>
+            )}
 
-                  <div className="shrink-0">
-                    {acc.latest_status ? (
-                      <StatusBadge status={acc.latest_status} size="sm" />
-                    ) : (
-                      <span className="text-xs font-bold text-emerald-700">Open Portal →</span>
-                    )}
-                  </div>
-                </button>
-              ))}
+            <div className="mt-4 space-y-2">
+              {loadingDemo && demoAccounts.length === 0 ? (
+                <p className="py-6 text-center text-xs text-gray-500">Loading demo accounts...</p>
+              ) : (
+                demoAccounts.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleDemoLogin(acc.email)}
+                    className="flex w-full items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-left hover:border-blue-300 hover:bg-blue-50 disabled:opacity-60"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium capitalize ${
+                            acc.role === 'recruiter'
+                              ? 'bg-gray-800 text-white'
+                              : 'bg-blue-600 text-white'
+                          }`}
+                        >
+                          {acc.role}
+                        </span>
+                        <span className="truncate text-sm font-semibold text-gray-900">
+                          {acc.role === 'recruiter' ? acc.organization_name : acc.full_name}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-gray-500">
+                        {acc.email} •{' '}
+                        {acc.role === 'recruiter'
+                          ? acc.organization_type
+                          : `${acc.district}, ${acc.division}`}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0">
+                      {acc.latest_status ? (
+                        <StatusBadge status={acc.latest_status} size="sm" />
+                      ) : (
+                        <span className="text-xs font-medium text-blue-600">Login →</span>
+                      )}
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>

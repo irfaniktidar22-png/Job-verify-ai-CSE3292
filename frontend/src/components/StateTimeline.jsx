@@ -1,8 +1,8 @@
 import React from 'react';
 import { CheckCircle2, Circle, AlertTriangle, XCircle, SearchCheck } from 'lucide-react';
 
-function fmtDate(iso) {
-  if (!iso) return '—';
+function formatDate(iso) {
+  if (!iso) return 'Not yet';
   return new Date(iso).toLocaleString('en-BD', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -17,7 +17,7 @@ export default function StateTimeline({ verification }) {
   const steps = [
     {
       key: 'PENDING',
-      label: 'Submitted (PENDING)',
+      label: 'Submitted',
       time: submitted_at,
       done: Boolean(submitted_at),
       active: status === 'PENDING',
@@ -25,7 +25,7 @@ export default function StateTimeline({ verification }) {
     },
     {
       key: 'UNDER_REVIEW',
-      label: 'AI OCR & Review (UNDER_REVIEW)',
+      label: 'Under Review',
       time: reviewed_at,
       done: Boolean(reviewed_at),
       active: status === 'UNDER_REVIEW',
@@ -35,10 +35,10 @@ export default function StateTimeline({ verification }) {
       key: 'OUTCOME',
       label:
         status === 'FLAGGED'
-          ? 'Anomaly Flagged (FLAGGED)'
+          ? 'Flagged for Review'
           : status === 'REJECTED'
-            ? 'Verification Rejected (REJECTED)'
-            : 'Cryptographically Sealed (VERIFIED)',
+            ? 'Rejected'
+            : 'Verified',
       time:
         status === 'FLAGGED'
           ? flagged_at
@@ -60,37 +60,37 @@ export default function StateTimeline({ verification }) {
   ];
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-bold text-slate-900">Verification State Machine Progress</h3>
-        <span className="font-mono text-[11px] text-slate-500">
-          FSM: PENDING → UNDER_REVIEW → VERIFIED / FLAGGED / REJECTED
+    <div className="rounded-lg border border-gray-200 bg-white p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-gray-900">Document Verification Status</h3>
+        <span className="text-xs text-gray-500">
+          Pending → Under Review → Verified / Flagged / Rejected
         </span>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
         {steps.map((step, i) => {
           const Icon = step.icon;
-          let color = 'border-slate-200 bg-slate-50 text-slate-500';
+          let boxStyle = 'border-gray-200 bg-gray-50 text-gray-500';
           if (step.variant === 'FLAGGED') {
-            color = 'border-orange-300 bg-orange-50 text-orange-800';
+            boxStyle = 'border-orange-200 bg-orange-50 text-orange-800';
           } else if (step.variant === 'REJECTED') {
-            color = 'border-rose-300 bg-rose-50 text-rose-800';
+            boxStyle = 'border-red-200 bg-red-50 text-red-800';
           } else if (step.done) {
-            color = 'border-emerald-300 bg-emerald-50 text-emerald-800';
+            boxStyle = 'border-green-200 bg-green-50 text-green-800';
           } else if (step.active) {
-            color = 'border-amber-300 bg-amber-50 text-amber-800';
+            boxStyle = 'border-amber-200 bg-amber-50 text-amber-800';
           }
 
           return (
-            <div key={step.key} className={`rounded-lg border p-3 ${color}`}>
+            <div key={step.key} className={`rounded-md border p-3 ${boxStyle}`}>
               <div className="flex items-center gap-2">
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="text-xs font-bold">
+                <span className="text-xs font-semibold">
                   {i + 1}. {step.label}
                 </span>
               </div>
-              <p className="mt-1.5 text-[11px] opacity-85">{fmtDate(step.time)}</p>
+              <p className="mt-1 text-xs opacity-85">{formatDate(step.time)}</p>
             </div>
           );
         })}

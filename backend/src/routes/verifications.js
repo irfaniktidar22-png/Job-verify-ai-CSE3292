@@ -69,7 +69,7 @@ router.post('/:id/transition', async (req, res, next) => {
 
     if (req.user.role !== 'recruiter') {
       return res.status(403).json({
-        error: 'Only authorized recruiters / compliance officers can perform verification status decisions.',
+        error: 'Only recruiters can update the verification decision.',
       });
     }
 
@@ -110,11 +110,11 @@ router.get('/:id/report', (req, res) => {
 
   const hydrated = hydrateVerification(db, raw.id, { includeFullNid: false });
   const report = {
-    reportTitle: 'Job Verify AI — Official Verification Audit Report (BD-64)',
-    courseReference: 'CSE 3292',
+    reportTitle: 'Job Verify AI — Verification Report (CSE Project)',
+    courseReference: 'CSE Project',
     generatedAt: new Date().toISOString(),
     verificationId: hydrated.id,
-    verificationToken: hydrated.verification_token || 'PENDING_ISSUANCE',
+    verificationToken: hydrated.verification_token || 'NOT_ISSUED_YET',
     status: hydrated.status,
     candidate: {
       fullName: hydrated.profile?.full_name,

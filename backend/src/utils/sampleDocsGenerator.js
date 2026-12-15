@@ -105,28 +105,38 @@ function escapePdfText(str) {
 }
 
 /**
- * Generates a valid PDF 1.4 document with clean readable text lines and explicit Info metadata.
+ * Generates a valid PDF 1.4 document with clean layout, standard WinAnsi fonts, and Info metadata.
  */
 function generateSamplePdf({
   title = 'Job Verify AI Document',
   lines = [],
   producer = 'Bangladesh Official Document Portal PDF/A',
   creator = 'Official Registry System',
-  creationDate = 'D:20250115103000+06\'00\'',
-  modDate = 'D:20250115103000+06\'00\'',
+  creationDate = "D:20250115103000+06'00'",
+  modDate = "D:20250115103000+06'00'",
 }) {
   const streamLines = [
+    // Subtle outer border and header bar for clean visual rendering
+    'q',
+    '0.85 0.88 0.92 RG',
+    '1 w',
+    '36 36 540 720 re S',
+    '0.15 0.39 0.92 rg',
+    '36 710 540 46 re f',
+    'Q',
     'BT',
-    '/F1 15 Tf',
-    '48 760 Td',
+    '/F2 14 Tf',
+    '1 1 1 rg',
+    '52 728 Td',
     `(${escapePdfText(title)}) Tj`,
+    '0.12 0.16 0.22 rg',
     '/F1 11 Tf',
-    '0 -28 Td',
+    '0 -46 Td',
   ];
 
   for (const line of lines) {
     streamLines.push(`(${escapePdfText(line)}) Tj`);
-    streamLines.push('0 -18 Td');
+    streamLines.push('0 -22 Td');
   }
   streamLines.push('ET');
   const streamContent = streamLines.join('\n');
@@ -134,10 +144,11 @@ function generateSamplePdf({
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n',
     `4 0 obj\n<< /Length ${Buffer.byteLength(streamContent, 'latin1')} >>\nstream\n${streamContent}\nendstream\nendobj\n`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    `6 0 obj\n<< /Title (${escapePdfText(title)}) /Producer (${escapePdfText(producer)}) /Creator (${escapePdfText(creator)}) /CreationDate (${escapePdfText(creationDate)}) /ModDate (${escapePdfText(modDate)}) >>\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n',
+    '6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n',
+    `7 0 obj\n<< /Title (${escapePdfText(title)}) /Producer (${escapePdfText(producer)}) /Creator (${escapePdfText(creator)}) /CreationDate (${escapePdfText(creationDate)}) /ModDate (${escapePdfText(modDate)}) >>\nendobj\n`,
   ];
 
   let pdf = '%PDF-1.4\n';
@@ -152,7 +163,7 @@ function generateSamplePdf({
   for (let i = 1; i < offsets.length; i += 1) {
     pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 7 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 
   return Buffer.from(pdf, 'latin1');
 }

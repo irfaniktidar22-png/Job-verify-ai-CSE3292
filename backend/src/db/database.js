@@ -9,6 +9,8 @@ function initSchema(db) {
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
 
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -144,6 +146,11 @@ function getDb(customPath) {
 
 function closeDb() {
   if (dbInstance) {
+    try {
+      dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Ignore checkpoint errors if DB is read-only or already closing
+    }
     dbInstance.close();
     dbInstance = null;
   }

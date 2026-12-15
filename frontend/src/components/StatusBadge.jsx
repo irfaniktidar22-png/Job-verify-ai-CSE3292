@@ -1,62 +1,69 @@
 import React from 'react';
-import { Clock, SearchCheck, ShieldCheck, AlertTriangle, XCircle } from 'lucide-react';
+import { Clock, SearchCheck, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 
-const STATUS_STYLES = {
+const STATUS_CONFIG = {
   PENDING: {
     label: 'Pending',
-    bg: 'bg-slate-100 text-slate-700 border-slate-300',
+    style: 'bg-gray-100 text-gray-700 border-gray-300',
     icon: Clock,
   },
   UNDER_REVIEW: {
     label: 'Under Review',
-    bg: 'bg-amber-50 text-amber-800 border-amber-300',
+    style: 'bg-amber-50 text-amber-800 border-amber-300',
     icon: SearchCheck,
   },
   VERIFIED: {
     label: 'Verified',
-    bg: 'bg-emerald-50 text-emerald-800 border-emerald-300',
-    icon: ShieldCheck,
+    style: 'bg-green-50 text-green-800 border-green-300',
+    icon: CheckCircle2,
   },
   FLAGGED: {
     label: 'Flagged',
-    bg: 'bg-orange-50 text-orange-800 border-orange-300',
+    style: 'bg-orange-50 text-orange-800 border-orange-300',
     icon: AlertTriangle,
   },
   REJECTED: {
     label: 'Rejected',
-    bg: 'bg-rose-50 text-rose-800 border-rose-300',
+    style: 'bg-red-50 text-red-800 border-red-300',
     icon: XCircle,
   },
 };
 
 export function StatusBadge({ status, size = 'md' }) {
-  const cfg = STATUS_STYLES[status] || STATUS_STYLES.PENDING;
-  const Icon = cfg.icon;
-  const pad = size === 'sm' ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs';
+  const item = STATUS_CONFIG[status] || STATUS_CONFIG.PENDING;
+  const Icon = item.icon;
+  const padding = size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-xs';
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold ${cfg.bg} ${pad}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border font-medium ${item.style} ${padding}`}
     >
-      <Icon className={size === 'sm' ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
-      {cfg.label}
+      <Icon className="h-3.5 w-3.5" />
+      {item.label}
     </span>
   );
 }
 
 export function RiskBadge({ riskLevel, riskScore }) {
   const styles = {
-    LOW: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    LOW: 'bg-green-50 text-green-700 border-green-200',
     MEDIUM: 'bg-amber-50 text-amber-700 border-amber-200',
-    HIGH: 'bg-rose-50 text-rose-700 border-rose-200',
+    HIGH: 'bg-red-50 text-red-700 border-red-200',
   };
+  const labelMap = {
+    LOW: 'Low Risk',
+    MEDIUM: 'Medium Risk',
+    HIGH: 'High Risk',
+  };
+
+  const level = riskLevel || 'LOW';
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${
-        styles[riskLevel] || styles.LOW
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${
+        styles[level] || styles.LOW
       }`}
     >
-      {riskScore ?? 0}/100 • {riskLevel || 'LOW'}
+      {labelMap[level] || level} ({riskScore ?? 0}/100)
     </span>
   );
 }

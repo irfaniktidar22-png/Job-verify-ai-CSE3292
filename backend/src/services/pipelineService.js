@@ -69,8 +69,8 @@ async function ingestDocument(db, {
     actorId: actor?.id || candidateUserId,
     actorRole: actor?.role || 'candidate',
     actorName: actor?.name || profile?.full_name || 'Candidate',
-    actionType: 'DOCUMENT_UPLOADED',
-    reason: `Uploaded ${docType} (${file.originalname}) • OCR: ${ocrResult.provider}`,
+    actionType: 'DOCUMENT_ADDED',
+    reason: `Added ${docType} (${file.originalname})`,
     metadata: {
       documentId: docId,
       docType,
@@ -86,12 +86,12 @@ async function ingestDocument(db, {
 
 async function runVerificationPipeline(db, {
   verificationId,
-  actor = { id: null, role: 'system', name: 'Job Verify AI OCR & Fraud Engine' },
+  actor = { id: null, role: 'system', name: 'Job Verify AI' },
   autoTransition = true,
 }) {
   const verification = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
   if (!verification) {
-    const err = new Error('Verification case not found');
+    const err = new Error('Verification record not found');
     err.statusCode = 404;
     throw err;
   }
@@ -125,6 +125,7 @@ async function runVerificationPipeline(db, {
     }, {}),
     checksPassed: fraudReport.checksPassed,
     totalChecks: fraudReport.totalChecks,
+    checkBreakdown: fraudReport.checkBreakdown,
     recommendation: fraudReport.recommendation,
     scannedAt: new Date().toISOString(),
   };
@@ -153,9 +154,9 @@ async function runVerificationPipeline(db, {
     toStatus: verification.status,
     actorId: actor?.id || null,
     actorRole: actor?.role || 'system',
-    actorName: actor?.name || 'Job Verify AI OCR & Fraud Engine',
-    actionType: 'AI_OCR_SCAN',
-    reason: `Fraud & OCR evaluation complete: Risk ${fraudReport.riskScore}/100 (${fraudReport.riskLevel}), ${fraudReport.findings.length} finding(s)`,
+    actorName: actor?.name || 'Job Verify AI',
+    actionType: 'DOCUMENT_CHECK',
+    reason: `Document check finished: Risk ${fraudReport.riskScore}/100 (${fraudReport.riskLevel}), ${fraudReport.findings.length} issue(s) found`,
     metadata: {
       riskScore: fraudReport.riskScore,
       riskLevel: fraudReport.riskLevel,
@@ -170,8 +171,8 @@ async function runVerificationPipeline(db, {
       const updated = await transitionVerification(db, {
         verificationId,
         toStatus: STATUS.UNDER_REVIEW,
-        actor: { id: actor?.id || null, role: 'system', name: 'Job Verify AI Pipeline' },
-        reason: 'Automated OCR extraction completed; entered verification review queue.',
+        actor: { id: actor?.id || null, role: 'system', name: 'Job Verify AI' },
+        reason: 'Documents checked automatically and sent for recruiter review.',
       });
       latestStatus = updated.status;
     }
@@ -184,8 +185,15 @@ async function runVerificationPipeline(db, {
       await transitionVerification(db, {
         verificationId,
         toStatus: STATUS.FLAGGED,
-        actor: { id: null, role: 'fraud-engine', name: 'Job Verify Fraud Detector' },
-        reason: `Auto-flagged high risk (${fraudReport.riskScore}/100): ${topReasons}`,
+        actor: { id: null, role: 'system', name: 'Document Check System' },
+        reason: `Auto-flagged due to high risk (${fraudReport.riskScore}/100): ${topReasons}`,
+      });
+    } else if (latestStatus === STATUS.FLAGGED && fraudReport.riskLevel !== 'HIGH') {
+      await transitionVerification(db, {
+        verificationId,
+        toStatus: STATUS.UNDER_REVIEW,
+        actor: { id: actor?.id || null, role: 'system', name: 'Job Verify AI' },
+        reason: `Updated documents cleared high-risk alerts (Risk ${fraudReport.riskScore}/100); returned to Under Review.`,
       });
     }
   }
