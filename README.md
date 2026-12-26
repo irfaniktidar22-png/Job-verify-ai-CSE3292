@@ -103,3 +103,21 @@ npm run build
 - **Candidate (Flagged — Gazipur):** `tariqul.gazipur@demo.jobverify.bd`
 - **Candidate (Pending — Bogura):** `rafiqul.bogura@demo.jobverify.bd`
 - **Candidate (Rejected — Khulna):** `kamrul.khulna@demo.jobverify.bd`
+
+---
+
+## 6. Presentation Demo Walkthrough (5 Minutes)
+
+1. **Candidate Registration & Profile (`/auth?mode=register&role=candidate`):** Register a new synthetic candidate, save education/NID details in **My Profile**, and observe encrypted NID masking.
+2. **Recruiter Request & Consent Gate (`/recruiter`):** Sign in as `hr@sonalitech.demo.jobverify.bd`, click **Request Verification** for the candidate's email, and show that documents remain locked (`Consent: PENDING`).
+3. **Consent Grant, Document Upload & OCR (`/candidate`):** Sign back in as the candidate, open the **Consent** tab and click **Grant Access**, then upload a clean or tampered sample file (`samples/clean_university_certificate_demo.pdf` or `samples/tampered_photoshop_experience.pdf`) to demonstrate OCR extraction and advisory 0–100 risk scoring.
+4. **Recruiter Review & Source Evidence (`/cases/:id`):** As the recruiter, submit the **Manual Review Checklist** and attach **Source Evidence** (e.g., `REGISTRAR_ATTESTATION` reference), showing that recruiters cannot bypass Admin approval (`403`).
+5. **Admin Adjudication, PDF & QR Check (`/admin` -> `/verify/:token`):** Sign in as `admin@demo.jobverify.bd`, inspect **Audit Logs** (intact hash chain) and **Source & Integration Status** (zero fabricated government APIs), verify the source evidence (`VERIFIED_BY_SOURCE`), click **Approve & Verify**, download the binary **PDF Report**, and validate the generated token/QR code on `/verify`.
+
+---
+
+## 7. Security & Repository Hygiene
+
+- Sensitive secrets (`.env`, `backend/.env`), SQLite databases (`backend/data/*.db*`), and user-uploaded PII files (`backend/uploads/*` except `samples/`) are excluded via [`.gitignore`](.gitignore).
+- Candidate NID numbers are encrypted at rest (`AES-256-GCM`), indexed via `HMAC-SHA256`, masked in non-owner views, and streamed from `/api/documents/:docId/content` only after ownership, consent, or Admin checks.
+
