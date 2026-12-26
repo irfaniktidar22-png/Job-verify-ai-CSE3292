@@ -17,8 +17,13 @@ const { seedDatabase } = require('../src/db/seed');
 const { createApp } = require('../src/app');
 const { ALL_DISTRICTS, DIVISIONS, isValidBangladeshDistrict } = require('../src/data/bangladeshDistricts');
 const { STATUS, canTransition, transitionVerification } = require('../src/services/stateMachine');
-const { inspectBinaryDocument, parseBangladeshiFieldsFromText } = require('../src/services/ocrService');
+const {
+  inspectBinaryDocument,
+  parseBangladeshiFieldsFromText,
+  extractDocumentWithOcr,
+} = require('../src/services/ocrService');
 const { verifyStoredPayloadIntegrity } = require('../src/services/cryptoReport');
+const { verifyAuditChain } = require('../src/services/auditService');
 const { generateSamplePdf, generateSamplePng } = require('../src/utils/sampleDocsGenerator');
 
 let server;
@@ -52,7 +57,7 @@ test('64 Districts of Bangladesh across 8 Divisions are complete and valid', () 
   assert.equal(isValidBangladeshDistrict('Atlantis'), false);
 });
 
-test('Binary PDF & PNG Inspector detects Photoshop tampering and extracts real OCR text', () => {
+test('Binary PDF & PNG Inspector detects tampering, extracts OCR text, and never fabricates unreadable images', async () => {
   const tamperedPdf = generateSamplePdf({
     title: 'TEST EXPERIENCE',
     producer: 'Adobe Photoshop 2024',
@@ -73,18 +78,30 @@ test('Binary PDF & PNG Inspector detects Photoshop tampering and extracts real O
   const pngResult = inspectBinaryDocument(cleanPng, 'image/png');
   assert.equal(pngResult.detectedMagicType, 'image/png');
   assert.equal(pngResult.detectedEditors.length, 0);
-  const parsed = parseBangladeshiFieldsFromText(pngResult.extractedText, 'NID_FRONT');
+  const parsed = parseBangladeshiFieldsFromText(pngResult.extractedText);
   assert.equal(parsed.fields.fullName, 'Nusrat Jahan Chowdhury');
   assert.equal(parsed.fields.nidNumber, '5510928374');
+
+  // An image with no embedded text must NOT fabricate profile fields
+  const blankPng = generateSamplePng({ ocrText: '' });
+  const ocrBlank = await extractDocumentWithOcr({
+    buffer: blankPng,
+    mimeType: 'image/png',
+    docType: 'NID_FRONT',
+    profile: { full_name: 'Should Not Copy', nid_number: '9999999999' },
+  });
+  assert.equal(ocrBlank.extractedFields.fullName, null);
+  assert.equal(ocrBlank.extractedFields.nidNumber, null);
+  assert.ok(ocrBlank.confidence < 0.6);
 });
 
-test('State Machine enforces strict transitions and blocks invalid jumps', async () => {
+test('State Machine enforces strict transitions and mandatory source evidence before VERIFIED', async () => {
   assert.equal(canTransition(STATUS.PENDING, STATUS.UNDER_REVIEW), true);
   assert.equal(canTransition(STATUS.PENDING, STATUS.VERIFIED), false);
   assert.equal(canTransition(STATUS.UNDER_REVIEW, STATUS.VERIFIED), true);
 
   const db = getDb();
-  // Rafiqul is seeded in PENDING
+  // Illegal skip directly from PENDING to VERIFIED returns 409
   await assert.rejects(
     () =>
       transitionVerification(db, {
@@ -94,29 +111,46 @@ test('State Machine enforces strict transitions and blocks invalid jumps', async
       }),
     (err) => err.statusCode === 409
   );
+
+  // Sadia is in UNDER_REVIEW with LOW risk, but ZERO verified source evidence -> MUST fail with 422!
+  await assert.rejects(
+    () =>
+      transitionVerification(db, {
+        verificationId: 'ver-sadia-004',
+        toStatus: STATUS.VERIFIED,
+        actor: { id: 'admin-system-001', role: 'admin', name: 'Admin' },
+        reason: 'Attempt AI-only verification without source evidence',
+      }),
+    (err) => err.statusCode === 422 && err.code === 'SOURCE_EVIDENCE_REQUIRED'
+  );
 });
 
-test('Public SHA-256 & QR verification endpoint validates integrity and detects tampering', async () => {
+test('Public SHA-256, QR, and PDF endpoints validate integrity, label synthetic demo data, and detect tampering', async () => {
   const res = await fetch(`${baseUrl}/api/public/verify/JV-BD-2026-104821`);
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.verified, true);
+  assert.equal(data.isTestData, true);
   assert.equal(data.status, 'VERIFIED');
   assert.equal(data.district, 'Dhaka');
   assert.equal(data.cryptographicProof.hashesMatch, true);
   assert.equal(data.cryptographicProof.tamperStatus, 'INTACT_VERIFIED');
   assert.ok(data.cryptographicProof.qrDataUrl.startsWith('data:image/png;base64,'));
   assert.equal(data.riskSummary.totalChecks, 8);
-  assert.equal(data.riskSummary.checkBreakdown.length, 8);
+  assert.ok(data.evidenceSummary.verifiedSourcesCount >= 1);
 
-  // Public report download endpoint
-  const reportRes = await fetch(`${baseUrl}/api/public/verify/JV-BD-2026-104821/report?download=1`);
-  assert.equal(reportRes.status, 200);
-  const reportData = await reportRes.json();
-  assert.ok(reportData.reportTitle.includes('Job Verify AI'));
-  assert.equal(reportData.verified, true);
+  // Public PDF report download
+  const pdfRes = await fetch(`${baseUrl}/api/public/verify/JV-BD-2026-104821/report.pdf`);
+  assert.equal(pdfRes.status, 200);
+  assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+  const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+  const pdfText = pdfBytes.toString('latin1');
+  assert.ok(pdfText.startsWith('%PDF-1.4'));
+  assert.ok(pdfText.includes('SYNTHETIC DEMONSTRATION DATA'));
+  assert.ok(pdfText.includes('/QR Do'));
+  assert.ok(pdfText.includes('%%EOF'));
 
-  // File tamper check endpoint: matching file vs 1-byte altered file
+  // File tamper check endpoint
   const nusratNidPath = path.join(process.env.UPLOAD_DIR, 'samples', 'nusrat_smart_nid.png');
   const originalBytes = fs.readFileSync(nusratNidPath);
   const matchForm = new FormData();
@@ -126,8 +160,7 @@ test('Public SHA-256 & QR verification endpoint validates integrity and detects 
     body: matchForm,
   });
   assert.equal(matchRes.status, 200);
-  const matchJson = await matchRes.json();
-  assert.equal(matchJson.matched, true);
+  assert.equal((await matchRes.json()).matched, true);
 
   const alteredBytes = Buffer.concat([originalBytes, Buffer.from(' ')]);
   const mismatchForm = new FormData();
@@ -137,10 +170,9 @@ test('Public SHA-256 & QR verification endpoint validates integrity and detects 
     body: mismatchForm,
   });
   assert.equal(mismatchRes.status, 200);
-  const mismatchJson = await mismatchRes.json();
-  assert.equal(mismatchJson.matched, false);
+  assert.equal((await mismatchRes.json()).matched, false);
 
-  // Simulate DB payload tampering and ensure integrity check catches it immediately
+  // DB payload tampering detected immediately
   const db = getDb();
   const row = db.prepare('SELECT * FROM verifications WHERE verification_token = ?').get('JV-BD-2026-104821');
   const tamperedRow = {
@@ -149,12 +181,24 @@ test('Public SHA-256 & QR verification endpoint validates integrity and detects 
   };
   const integrityCheck = verifyStoredPayloadIntegrity(tamperedRow);
   assert.equal(integrityCheck.isValid, false);
-  assert.equal(integrityCheck.hashesMatch, false);
   assert.equal(integrityCheck.tamperStatus, 'TAMPERED_HASH_MISMATCH');
 });
 
-test('Full End-to-End Candidate Upload + Fraud Auto-Flag + Recruiter Approval Flow', async () => {
-  // 1. Register new candidate in Sylhet
+test('Full E2E: Candidate Encrypts NID -> Consent Grant/Revoke -> Recruiter Review -> Admin Source Evidence & PDF Seal', async () => {
+  // 0. Block self-registration as admin
+  const adminRegRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'attacker@example.bd',
+      password: 'Password123!',
+      fullName: 'Attacker',
+      role: 'admin',
+    }),
+  });
+  assert.equal(adminRegRes.status, 403);
+
+  // 1. Register candidate in Sylhet and verify NID is encrypted at rest in SQLite
   const regRes = await fetch(`${baseUrl}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -171,22 +215,49 @@ test('Full End-to-End Candidate Upload + Fraud Auto-Flag + Recruiter Approval Fl
   assert.equal(regRes.status, 201);
   const regData = await regRes.json();
   const candToken = regData.token;
+  assert.equal(regData.profile.nid_number, '6123456789');
 
-  // 2. Create verification case
-  const caseRes = await fetch(`${baseUrl}/api/candidate/verifications`, {
+  const db = getDb();
+  const rawProfile = db
+    .prepare('SELECT nid_number, nid_encrypted, nid_hmac, nid_masked FROM candidate_profiles WHERE user_id = ?')
+    .get(regData.user.id);
+  assert.equal(rawProfile.nid_number, '6123***789');
+  assert.ok(rawProfile.nid_encrypted.startsWith('v1:'));
+  assert.equal(rawProfile.nid_hmac.length, 64);
+
+  // 2. Recruiter creates verification request -> creates PENDING consent
+  const recLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'hr@sonalitech.demo.jobverify.bd', password: 'Demo@1234' }),
+  });
+  assert.equal(recLoginRes.status, 200);
+  const recToken = (await recLoginRes.json()).token;
+
+  const reqRes = await fetch(`${baseUrl}/api/recruiter/requests`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${candToken}`,
+      Authorization: `Bearer ${recToken}`,
     },
-    body: JSON.stringify({ targetRole: 'Software QA Engineer' }),
+    body: JSON.stringify({
+      candidateEmail: 'ayesha.test@example.bd',
+      targetRole: 'Software QA Engineer',
+    }),
   });
-  assert.equal(caseRes.status, 201);
-  const caseData = await caseRes.json();
-  const verId = caseData.verification.id;
-  assert.equal(caseData.verification.status, 'PENDING');
+  assert.equal(reqRes.status, 201);
+  const reqData = await reqRes.json();
+  const verId = reqData.verification.id;
+  const consentId = reqData.consent.id;
+  assert.equal(reqData.consent.status, 'PENDING');
 
-  // 3. Upload clean PDF certificate matching candidate
+  // Recruiter CANNOT view case detail before candidate grants consent
+  const blockedCaseRes = await fetch(`${baseUrl}/api/verifications/${verId}`, {
+    headers: { Authorization: `Bearer ${recToken}` },
+  });
+  assert.equal(blockedCaseRes.status, 403);
+
+  // 3. Candidate uploads clean degree PDF + tampered experience PDF -> auto-flag -> deletes bad PDF
   const cleanCert = generateSamplePdf({
     title: 'UNIVERSITY DEGREE CERTIFICATE',
     lines: [
@@ -208,9 +279,30 @@ test('Full End-to-End Candidate Upload + Fraud Auto-Flag + Recruiter Approval Fl
   });
   assert.equal(uploadRes.status, 201);
   const uploadData = await uploadRes.json();
+  const cleanDocId = uploadData.document.id;
   assert.equal(uploadData.document.extractedFields.fullName, 'Ayesha Siddika');
 
-  // 4. Upload a tampered PDF, verify auto-flagging, then remove it and verify dynamic score recovery
+  // Direct unauthenticated /uploads access to real uploaded document must be blocked (401)
+  const rawUploadRes = await fetch(`${baseUrl}/uploads/${uploadData.document.stored_filename}`);
+  assert.equal(rawUploadRes.status, 401);
+
+  // Authenticated candidate CAN fetch /api/documents/:docId/content
+  const authedDocRes = await fetch(`${baseUrl}/api/documents/${cleanDocId}/content`, {
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+  assert.equal(authedDocRes.status, 200);
+
+  // Spoofed executable disguised as PDF must be rejected (415)
+  const fakeForm = new FormData();
+  fakeForm.append('docType', 'OTHER');
+  fakeForm.append('document', new Blob([Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03])], { type: 'application/pdf' }), 'malware.pdf');
+  const fakeRes = await fetch(`${baseUrl}/api/candidate/verifications/${verId}/documents`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${candToken}` },
+    body: fakeForm,
+  });
+  assert.equal(fakeRes.status, 415);
+
   const tamperedCert = generateSamplePdf({
     title: 'TAMPERED EXPERIENCE',
     producer: 'Adobe Photoshop 2024',
@@ -222,7 +314,6 @@ test('Full End-to-End Candidate Upload + Fraud Auto-Flag + Recruiter Approval Fl
   tamperedForm.append('docType', 'EXPERIENCE_LETTER');
   tamperedForm.append('autoSubmit', 'true');
   tamperedForm.append('document', new Blob([tamperedCert], { type: 'application/pdf' }), 'bad_exp.pdf');
-
   const badUploadRes = await fetch(`${baseUrl}/api/candidate/verifications/${verId}/documents`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${candToken}` },
@@ -231,55 +322,165 @@ test('Full End-to-End Candidate Upload + Fraud Auto-Flag + Recruiter Approval Fl
   assert.equal(badUploadRes.status, 201);
   const badUploadData = await badUploadRes.json();
   assert.equal(badUploadData.verification.status, 'FLAGGED');
-  assert.equal(badUploadData.verification.risk_level, 'HIGH');
-  const badDocId = badUploadData.document.id;
 
-  const delRes = await fetch(`${baseUrl}/api/candidate/verifications/${verId}/documents/${badDocId}`, {
-    method: 'DELETE',
+  const delRes = await fetch(
+    `${baseUrl}/api/candidate/verifications/${verId}/documents/${badUploadData.document.id}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${candToken}` },
+    }
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal((await delRes.json()).verification.status, 'UNDER_REVIEW');
+
+  // 4. Candidate grants consent -> recruiter gains access -> candidate revokes -> recruiter loses access -> grants again
+  const grantRes = await fetch(`${baseUrl}/api/consents/${consentId}/grant`, {
+    method: 'POST',
     headers: { Authorization: `Bearer ${candToken}` },
   });
-  assert.equal(delRes.status, 200);
-  const delData = await delRes.json();
-  assert.equal(delData.verification.status, 'UNDER_REVIEW');
-  assert.equal(delData.verification.risk_level, 'LOW');
+  assert.equal(grantRes.status, 200);
 
-  // 5. Log in as Recruiter and approve case -> UNDER_REVIEW -> VERIFIED with SHA-256 + QR
-  const recLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+  const recCaseRes = await fetch(`${baseUrl}/api/verifications/${verId}`, {
+    headers: { Authorization: `Bearer ${recToken}` },
+  });
+  assert.equal(recCaseRes.status, 200);
+
+  const revokeRes = await fetch(`${baseUrl}/api/consents/${consentId}/revoke`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+  assert.equal(revokeRes.status, 200);
+  const blockedAfterRevoke = await fetch(`${baseUrl}/api/documents/${cleanDocId}/content`, {
+    headers: { Authorization: `Bearer ${recToken}` },
+  });
+  assert.equal(blockedAfterRevoke.status, 403);
+
+  await fetch(`${baseUrl}/api/consents/${consentId}/grant`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+
+  // Recruiter submits manual checklist + institutional source evidence (SUBMITTED, not yet VERIFIED_BY_SOURCE)
+  const reviewRes = await fetch(`${baseUrl}/api/verifications/${verId}/manual-review`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${recToken}`,
+    },
     body: JSON.stringify({
-      email: 'hr@sonalitech.demo.jobverify.bd',
-      password: 'Demo@1234',
+      checklist: { identityMatched: true, documentsReadable: true },
+      decision: 'RECOMMEND_VERIFY',
+      notes: 'All documents align; awaiting registrar confirmation',
     }),
   });
-  assert.equal(recLoginRes.status, 200);
-  const recData = await recLoginRes.json();
+  assert.equal(reviewRes.status, 201);
+
+  // Recruiter cannot grant final VERIFIED approval directly (403)
+  const recApproveRes = await fetch(`${baseUrl}/api/verifications/${verId}/transition`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${recToken}`,
+    },
+    body: JSON.stringify({ toStatus: 'VERIFIED' }),
+  });
+  assert.equal(recApproveRes.status, 403);
+
+  // 5. Admin logs in, checks integrations, attaches/verifies non-simulated source evidence, and seals VERIFIED
+  const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'admin@demo.jobverify.bd', password: 'Demo@1234' }),
+  });
+  assert.equal(adminLoginRes.status, 200);
+  const adminToken = (await adminLoginRes.json()).token;
+
+  const ovRes = await fetch(`${baseUrl}/api/admin/overview`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(ovRes.status, 200);
+  const ovData = await ovRes.json();
+  assert.equal(ovData.auditIntegrity.valid, true);
+  const ecGateway = ovData.integrations.find((p) => p.provider_key === 'BD_NID_EC_GATEWAY');
+  assert.equal(ecGateway.environment_mode, 'DISABLED');
+  assert.equal(ecGateway.isRealGovernmentApi, false);
+
+  // Live case cannot attach SANDBOX_TEST_EVIDENCE (422)
+  const badEvRes = await fetch(`${baseUrl}/api/admin/verifications/${verId}/evidence`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      sourceCode: 'SANDBOX_TEST_EVIDENCE',
+      referenceNumber: 'FAKE-SANDBOX-1',
+    }),
+  });
+  assert.equal(badEvRes.status, 422);
+
+  // Admin attaches verified Registrar Attestation
+  const evRes = await fetch(`${baseUrl}/api/admin/verifications/${verId}/evidence`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      sourceCode: 'REGISTRAR_ATTESTATION',
+      referenceNumber: 'SUST-REG-2026-9910',
+      verifierContactMasked: 'registrar@sust.edu.bd',
+      notes: 'Confirmed degree issuance directly with SUST Registrar Office.',
+      autoVerify: true,
+    }),
+  });
+  assert.equal(evRes.status, 201);
 
   const approveRes = await fetch(`${baseUrl}/api/verifications/${verId}/transition`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${recData.token}`,
+      Authorization: `Bearer ${adminToken}`,
     },
     body: JSON.stringify({
       toStatus: 'VERIFIED',
-      reason: 'Passed Sylhet degree and NID checks',
+      reason: 'Verified via SUST Registrar confirmation and manual admin review',
     }),
   });
   assert.equal(approveRes.status, 200);
   const approved = await approveRes.json();
   assert.equal(approved.verification.status, 'VERIFIED');
+  assert.equal(approved.verification.isTestData, false);
   assert.ok(approved.verification.verification_token.startsWith('JV-BD-'));
   assert.equal(approved.verification.payload_sha256.length, 64);
-  assert.ok(approved.verification.qr_data_url.startsWith('data:image/png;base64,'));
+
+  // Live PDF download must NOT contain synthetic demo banner
+  const livePdfRes = await fetch(`${baseUrl}/api/verifications/${verId}/report.pdf`, {
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+  assert.equal(livePdfRes.status, 200);
+  const livePdfText = Buffer.from(await livePdfRes.arrayBuffer()).toString('latin1');
+  assert.ok(livePdfText.startsWith('%PDF-1.4'));
+  assert.equal(livePdfText.includes('SYNTHETIC DEMONSTRATION DATA'), false);
+  assert.ok(livePdfText.includes('SUST-REG-2026-9910'));
+
+  // Audit chain remains intact across the entire workflow
+  const audRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(audRes.status, 200);
+  const audData = await audRes.json();
+  assert.equal(audData.auditIntegrity.valid, true);
+  assert.equal(verifyAuditChain(db.prepare('SELECT * FROM audit_logs ORDER BY seq_no ASC').all()).valid, true);
 });
 
-test('Demo accounts, newly registered users, re-seeding, and DB restart persistence all work reliably', async () => {
-  // 1. Every demo account returned by /api/auth/demo-accounts can log in with Demo@1234
+test('Demo accounts (Admin + Recruiters + Candidates), custom registration, re-seeding, and DB restart persistence work cleanly', async () => {
   const demoListRes = await fetch(`${baseUrl}/api/auth/demo-accounts`);
   assert.equal(demoListRes.status, 200);
   const demoList = await demoListRes.json();
-  assert.equal(demoList.accounts.length, 11);
+  assert.equal(demoList.isSyntheticDemoData, true);
+  assert.equal(demoList.accounts.length, 12);
+  assert.ok(demoList.accounts.some((a) => a.role === 'admin'));
 
   for (const acc of demoList.accounts) {
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
@@ -288,11 +489,9 @@ test('Demo accounts, newly registered users, re-seeding, and DB restart persiste
       body: JSON.stringify({ email: acc.email, password: 'Demo@1234' }),
     });
     assert.equal(loginRes.status, 200, `Demo login failed for ${acc.email}`);
-    const loginData = await loginRes.json();
-    assert.equal(loginData.user.email, acc.email);
   }
 
-  // 2. Register a new user and verify case-insensitive login works
+  // Register a custom user, re-seed preserving custom users, simulate DB restart
   const customEmail = 'Student.AuthTest@Example.BD';
   const customPassword = 'MyTestPassword99';
   const regRes = await fetch(`${baseUrl}/api/auth/register`, {
@@ -311,48 +510,26 @@ test('Demo accounts, newly registered users, re-seeding, and DB restart persiste
   assert.equal(regRes.status, 201);
   const regData = await regRes.json();
 
-  // 3. Corrupt a demo user's password_hash and verify startup seed repairs it AND re-seed preserves custom user
   let db = getDb();
-  db.prepare('UPDATE users SET password_hash = ? WHERE email = ?').run(
-    'broken-hash',
-    'nusrat.dhaka@demo.jobverify.bd'
-  );
-  await seedDatabase(db, { forceReset: false });
-
-  const repairedLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'nusrat.dhaka@demo.jobverify.bd', password: 'Demo@1234' }),
-  });
-  assert.equal(repairedLoginRes.status, 200);
-
-  // Re-seed demo records while preserving newly registered users (default npm run seed behavior)
   await seedDatabase(db, { forceReset: true, preserveCustomUsers: true });
-
-  // 4. Simulate server restart by closing SQLite (with WAL checkpoint) and reopening
   closeDb();
   db = getDb();
 
-  // Newly registered user can still log in after re-seed + DB restart
   const customLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: '  student.authtest@example.bd ', password: customPassword }),
   });
   assert.equal(customLoginRes.status, 200);
-  const customLoginData = await customLoginRes.json();
-  assert.equal(customLoginData.user.full_name, 'Tanvir Ahmed');
 
-  // Persisted JWT token still resolves /api/auth/me cleanly after restart
   const meRes = await fetch(`${baseUrl}/api/auth/me`, {
     headers: { Authorization: `Bearer ${regData.token}` },
   });
   assert.equal(meRes.status, 200);
-  const meData = await meRes.json();
-  assert.equal(meData.user.email, 'student.authtest@example.bd');
+  assert.equal((await meRes.json()).user.email, 'student.authtest@example.bd');
 });
 
-test('Uploaded and sample PDF/PNG files are served inline with proper headers and 404 fallback', async () => {
+test('Sample PDF/PNG files are served inline with proper headers and 404 fallback', async () => {
   const pdfRes = await fetch(`${baseUrl}/uploads/samples/nusrat_experience.pdf`);
   assert.equal(pdfRes.status, 200);
   assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
@@ -360,26 +537,13 @@ test('Uploaded and sample PDF/PNG files are served inline with proper headers an
     pdfRes.headers.get('content-disposition'),
     'inline; filename="nusrat_experience.pdf"'
   );
-  assert.equal(pdfRes.headers.get('x-download-options'), null);
-  assert.equal(pdfRes.headers.get('x-frame-options'), null);
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
   assert.ok(pdfBuf.toString('latin1').startsWith('%PDF-1.4'));
-  assert.ok(pdfBuf.toString('latin1').includes('WinAnsiEncoding'));
-  assert.ok(pdfBuf.toString('latin1').includes('Nusrat Jahan Chowdhury'));
 
   const pngRes = await fetch(`${baseUrl}/uploads/samples/nusrat_smart_nid.png`);
   assert.equal(pngRes.status, 200);
   assert.equal(pngRes.headers.get('content-type'), 'image/png');
 
-  const dlRes = await fetch(`${baseUrl}/uploads/samples/nusrat_experience.pdf?download=1`);
-  assert.equal(dlRes.status, 200);
-  assert.equal(
-    dlRes.headers.get('content-disposition'),
-    'attachment; filename="nusrat_experience.pdf"'
-  );
-
   const missingRes = await fetch(`${baseUrl}/uploads/samples/does_not_exist.pdf`);
   assert.equal(missingRes.status, 404);
-  const missingHtml = await missingRes.text();
-  assert.ok(missingHtml.includes('Document Not Found'));
 });

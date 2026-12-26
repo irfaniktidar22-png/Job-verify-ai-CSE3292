@@ -7,12 +7,16 @@ import {
   XCircle,
   RefreshCw,
   Printer,
+  FileDown,
   QrCode,
   Lock,
   SearchCheck,
   History,
+  CheckCircle2,
+  ClipboardCheck,
+  FileCheck2,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, downloadAuthenticatedFile, getDashboardPath, getStoredToken } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -25,6 +29,7 @@ export default function CaseDetailPage() {
   const { id } = useParams();
   const { user } = useAuth();
   const [verification, setVerification] = useState(null);
+  const [evidenceCatalog, setEvidenceCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -32,11 +37,36 @@ export default function CaseDetailPage() {
   const [busy, setBusy] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState('');
   const [showReport, setShowReport] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(false);
+
+  // Evidence form state
+  const [sourceCode, setSourceCode] = useState('REGISTRAR_ATTESTATION');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [verifierContact, setVerifierContact] = useState('');
+  const [evidenceNotes, setEvidenceNotes] = useState('');
+  const [autoVerifyEvidence, setAutoVerifyEvidence] = useState(true);
+
+  // Manual review checklist state
+  const [checklist, setChecklist] = useState({
+    identityMatched: true,
+    documentsReadable: true,
+    academicOrEmployerConsistent: true,
+  });
+  const [reviewDecision, setReviewDecision] = useState('RECOMMEND_VERIFY');
+  const [reviewNotes, setReviewNotes] = useState('');
 
   const loadCase = useCallback(async () => {
     try {
-      const res = await apiRequest(`/api/verifications/${id}`);
-      setVerification(res.verification);
+      const [caseRes, catRes] = await Promise.all([
+        apiRequest(`/api/verifications/${id}`),
+        apiRequest('/api/verifications/evidence-sources/catalog'),
+      ]);
+      setVerification(caseRes.verification);
+      setEvidenceCatalog(catRes.sources || []);
+      if (caseRes.verification?.isTestData === false) {
+        setSourceCode((prev) => (prev === 'SANDBOX_TEST_EVIDENCE' ? 'REGISTRAR_ATTESTATION' : prev));
+      }
+      setError('');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -47,6 +77,29 @@ export default function CaseDetailPage() {
   useEffect(() => {
     loadCase();
   }, [loadCase]);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!id || !token || typeof EventSource === 'undefined') return undefined;
+    const es = new EventSource(`/api/verifications/${id}/events?token=${encodeURIComponent(token)}`);
+    es.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.eventType === 'CONNECTED') {
+          setLiveConnected(true);
+        } else {
+          loadCase();
+        }
+      } catch {
+        // Ignore heartbeat
+      }
+    };
+    es.onerror = () => setLiveConnected(false);
+    return () => {
+      setLiveConnected(false);
+      es.close();
+    };
+  }, [id, loadCase]);
 
   const handleRecheck = async () => {
     setBusy(true);
@@ -59,7 +112,7 @@ export default function CaseDetailPage() {
       });
       setVerification(res.verification);
       setMessage(
-        `Documents re-checked. Risk Score: ${res.verification.risk_score}/100 (${res.verification.status}).`
+        `AI screening re-run (Advisory Risk: ${res.verification.risk_score}/100, Status: ${res.verification.status}).`
       );
     } catch (err) {
       setError(err.message);
@@ -91,6 +144,76 @@ export default function CaseDetailPage() {
     }
   };
 
+  const handleAddEvidence = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await apiRequest(`/api/verifications/${id}/evidence`, {
+        method: 'POST',
+        body: {
+          sourceCode,
+          referenceNumber,
+          verifierContactMasked: verifierContact,
+          notes: evidenceNotes,
+          autoVerify: user?.role === 'admin' && autoVerifyEvidence,
+        },
+      });
+      setVerification(res.verification);
+      setReferenceNumber('');
+      setVerifierContact('');
+      setEvidenceNotes('');
+      setMessage('Source evidence record saved.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdjudicateEvidence = async (evidenceId, status) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/api/admin/evidence/${evidenceId}`, {
+        method: 'PATCH',
+        body: { status },
+      });
+      setMessage(`Evidence marked ${status}.`);
+      await loadCase();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualReview = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await apiRequest(`/api/verifications/${id}/manual-review`, {
+        method: 'POST',
+        body: {
+          checklist,
+          decision: reviewDecision,
+          notes: reviewNotes,
+        },
+      });
+      setVerification(res.verification);
+      setReviewNotes('');
+      setMessage('Manual review checklist saved to audit history.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteDocument = async (docId) => {
     setDeletingDocId(docId);
     setError('');
@@ -105,6 +228,17 @@ export default function CaseDetailPage() {
       setError(err.message);
     } finally {
       setDeletingDocId('');
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    try {
+      await downloadAuthenticatedFile(
+        `/api/verifications/${id}/report.pdf`,
+        `job-verify-report-${verification.verification_token || id.slice(0, 8)}.pdf`
+      );
+    } catch (err) {
+      setError(err.message);
     }
   };
 
@@ -126,8 +260,18 @@ export default function CaseDetailPage() {
     );
   }
 
-  const backPath = user?.role === 'recruiter' ? '/recruiter' : '/candidate';
-  const backLabel = user?.role === 'recruiter' ? 'Recruiter Dashboard' : 'Candidate Dashboard';
+  const backPath = getDashboardPath(user?.role);
+  const backLabel =
+    user?.role === 'admin'
+      ? 'Admin Dashboard'
+      : user?.role === 'recruiter'
+        ? 'Recruiter Dashboard'
+        : 'Candidate Dashboard';
+
+  const isReviewer = user?.role === 'admin' || user?.role === 'recruiter';
+  const eligibleSources = evidenceCatalog.filter(
+    (s) => verification.isTestData || s.is_simulated === 0
+  );
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-4 py-6 sm:px-6">
@@ -141,6 +285,11 @@ export default function CaseDetailPage() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          {liveConnected && (
+            <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+              ● Live Updates
+            </span>
+          )}
           <button
             type="button"
             disabled={busy}
@@ -148,16 +297,23 @@ export default function CaseDetailPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            Verify Document Again
+            Re-run AI Screening
           </button>
-
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Download PDF Report
+          </button>
           <button
             type="button"
             onClick={() => setShowReport(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
           >
             <Printer className="h-3.5 w-3.5" />
-            Download Report
+            Print / JSON
           </button>
         </div>
       </div>
@@ -173,7 +329,7 @@ export default function CaseDetailPage() {
         </div>
       )}
 
-      {/* Candidate Summary Card */}
+      {/* Case Header */}
       <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -183,6 +339,11 @@ export default function CaseDetailPage() {
                 riskLevel={verification.risk_level}
                 riskScore={verification.risk_score}
               />
+              {verification.isTestData && (
+                <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Synthetic Demo Data
+                </span>
+              )}
             </div>
             <h1 className="mt-2.5 text-xl font-bold text-gray-900">
               {verification.profile?.full_name}
@@ -214,7 +375,7 @@ export default function CaseDetailPage() {
                   className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
                 >
                   <QrCode className="h-3.5 w-3.5" />
-                  Check QR / Token
+                  Public QR Check
                 </Link>
               </div>
             </div>
@@ -224,14 +385,254 @@ export default function CaseDetailPage() {
 
       <StateTimeline verification={verification} />
 
-      {/* Recruiter Review Controls */}
-      {user?.role === 'recruiter' && (
+      {/* Explicit 3-Layer Disclaimer */}
+      <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
+        <strong>Evidence-Based Policy:</strong> {verification.aiScreeningDisclaimer}
+      </div>
+
+      {/* Layer 2 & 3: Source Evidence + Manual Review */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* Source Evidence Panel */}
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div className="flex items-center gap-2">
+              <FileCheck2 className="h-4 w-4 text-emerald-700" />
+              <h3 className="text-sm font-semibold text-gray-900">
+                Source Evidence ({verification.evidence?.length || 0})
+              </h3>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                verification.evidenceGate?.satisfied
+                  ? 'bg-green-100 text-green-800'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {verification.evidenceGate?.satisfied ? 'Evidence Gate Met' : 'Evidence Required'}
+            </span>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            {(verification.evidence || []).length === 0 ? (
+              <p className="text-xs text-gray-500">
+                No source evidence attached yet. Attach institutional, employer, or physical check
+                references below.
+              </p>
+            ) : (
+              verification.evidence.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-gray-900">
+                      {ev.source_name || ev.source_code}
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                        ev.evidence_status === 'VERIFIED_BY_SOURCE'
+                          ? 'bg-green-100 text-green-800'
+                          : ev.evidence_status === 'REJECTED'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {ev.evidence_status}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-gray-700">
+                    Ref: {ev.reference_number}
+                    {ev.verifier_contact_masked ? ` • ${ev.verifier_contact_masked}` : ''}
+                  </p>
+                  {ev.notes && <p className="mt-1 text-gray-600">{ev.notes}</p>}
+                  {user?.role === 'admin' && ev.evidence_status === 'SUBMITTED' && (
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAdjudicateEvidence(ev.id, 'VERIFIED_BY_SOURCE')}
+                        className="rounded bg-green-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-green-700"
+                      >
+                        Verify Source
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAdjudicateEvidence(ev.id, 'REJECTED')}
+                        className="rounded bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          {isReviewer && verification.status !== 'VERIFIED' && (
+            <form onSubmit={handleAddEvidence} className="mt-4 space-y-2.5 border-t border-gray-100 pt-3">
+              <p className="text-xs font-semibold text-gray-800">Attach Source Evidence</p>
+              <select
+                value={sourceCode}
+                onChange={(e) => setSourceCode(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs"
+              >
+                {eligibleSources.map((src) => (
+                  <option key={src.code} value={src.code}>
+                    {src.display_name}
+                  </option>
+                ))}
+              </select>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  required
+                  value={referenceNumber}
+                  onChange={(e) => setReferenceNumber(e.target.value)}
+                  placeholder="Reference / Registry ID *"
+                  className="rounded-lg border border-gray-300 px-2.5 py-1.5 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={verifierContact}
+                  onChange={(e) => setVerifierContact(e.target.value)}
+                  placeholder="Verifier Dept / Masked Contact"
+                  className="rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <input
+                type="text"
+                value={evidenceNotes}
+                onChange={(e) => setEvidenceNotes(e.target.value)}
+                placeholder="Evidence verification notes..."
+                className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs"
+              />
+              {user?.role === 'admin' && (
+                <label className="flex items-center gap-2 text-xs text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={autoVerifyEvidence}
+                    onChange={(e) => setAutoVerifyEvidence(e.target.checked)}
+                    className="rounded border-gray-300"
+                  />
+                  Mark as VERIFIED_BY_SOURCE immediately (Admin verified)
+                </label>
+              )}
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+              >
+                Add Source Evidence
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Manual Review Checklist */}
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center gap-2 border-b border-gray-100 pb-3">
+            <ClipboardCheck className="h-4 w-4 text-blue-600" />
+            <h3 className="text-sm font-semibold text-gray-900">
+              Manual Review Checklist ({verification.manualReviews?.length || 0})
+            </h3>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            {(verification.manualReviews || []).map((rev) => (
+              <div key={rev.id} className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-gray-900">
+                    {rev.reviewer_name} ({rev.reviewer_role})
+                  </span>
+                  <span className="rounded bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                    {rev.decision}
+                  </span>
+                </div>
+                <p className="mt-1 text-gray-700">{rev.notes}</p>
+              </div>
+            ))}
+          </div>
+
+          {isReviewer && (
+            <form onSubmit={handleManualReview} className="mt-4 space-y-2.5 border-t border-gray-100 pt-3">
+              <p className="text-xs font-semibold text-gray-800">Record Manual Review</p>
+              <div className="space-y-1 text-xs text-gray-700">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={checklist.identityMatched}
+                    onChange={(e) =>
+                      setChecklist({ ...checklist, identityMatched: e.target.checked })
+                    }
+                  />
+                  Identity &amp; NID details match submitted documents
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={checklist.documentsReadable}
+                    onChange={(e) =>
+                      setChecklist({ ...checklist, documentsReadable: e.target.checked })
+                    }
+                  />
+                  Documents are legible with no unverified editing flags
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={checklist.academicOrEmployerConsistent}
+                    onChange={(e) =>
+                      setChecklist({
+                        ...checklist,
+                        academicOrEmployerConsistent: e.target.checked,
+                      })
+                    }
+                  />
+                  Academic / employment timeline is consistent
+                </label>
+              </div>
+              <select
+                value={reviewDecision}
+                onChange={(e) => setReviewDecision(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs"
+              >
+                <option value="RECOMMEND_VERIFY">Recommend Verify (Pending Source Evidence)</option>
+                <option value="ESCALATE">Escalate to Admin</option>
+                <option value="FLAG">Flag for Investigation</option>
+                <option value="REJECT">Recommend Reject</option>
+              </select>
+              <textarea
+                required
+                rows={2}
+                value={reviewNotes}
+                onChange={(e) => setReviewNotes(e.target.value)}
+                placeholder="Write manual review observations (required)..."
+                className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                Save Manual Checklist
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+
+      {/* Reviewer / Admin Status Transition Controls */}
+      {isReviewer && (
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-          <h3 className="text-sm font-semibold text-gray-900">Recruiter Decision</h3>
+          <h3 className="text-sm font-semibold text-gray-900">
+            {user?.role === 'admin' ? 'Admin Verification Decision' : 'Recruiter Case Decision'}
+          </h3>
           <p className="mt-0.5 text-xs text-gray-500">
-            {verification.status === 'PENDING'
-              ? 'Step 1: Click Start Review first, then approve, flag, or reject this request.'
-              : 'Update the verification status after reviewing the documents and risk breakdown.'}
+            {user?.role === 'admin'
+              ? 'Approve & Seal VERIFIED requires at least one VERIFIED_BY_SOURCE evidence record.'
+              : 'Recruiters can start review, flag, or reject. Final VERIFIED approval is performed by an Administrator after source evidence verification.'}
           </p>
 
           <div className="mt-3 flex flex-col gap-3 sm:flex-row">
@@ -239,7 +640,7 @@ export default function CaseDetailPage() {
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Write a short review note (optional)..."
+              placeholder="Decision reason / reviewer note..."
               className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
             />
             <div className="flex flex-wrap gap-2">
@@ -247,7 +648,7 @@ export default function CaseDetailPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleStatusChange('UNDER_REVIEW', 'Moved to review')}
+                  onClick={() => handleStatusChange('UNDER_REVIEW', 'Moved to manual review')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700"
                 >
                   <SearchCheck className="h-3.5 w-3.5" />
@@ -255,12 +656,15 @@ export default function CaseDetailPage() {
                 </button>
               )}
 
-              {['UNDER_REVIEW', 'FLAGGED'].includes(verification.status) && (
+              {user?.role === 'admin' && ['UNDER_REVIEW', 'FLAGGED'].includes(verification.status) && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    handleStatusChange('VERIFIED', 'Documents verified and QR code generated')
+                    handleStatusChange(
+                      'VERIFIED',
+                      'Source evidence verified and case approved by Admin'
+                    )
                   }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-2 text-xs font-medium text-white hover:bg-green-700"
                 >
@@ -273,7 +677,7 @@ export default function CaseDetailPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleStatusChange('FLAGGED', 'Flagged for manual checking')}
+                  onClick={() => handleStatusChange('FLAGGED', 'Flagged for manual investigation')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-2 text-xs font-medium text-white hover:bg-orange-700"
                 >
                   <AlertTriangle className="h-3.5 w-3.5" />
@@ -285,7 +689,7 @@ export default function CaseDetailPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleStatusChange('REJECTED', 'Rejected due to document mismatch')}
+                  onClick={() => handleStatusChange('REJECTED', 'Rejected due to mismatch or missing evidence')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-medium text-white hover:bg-red-700"
                 >
                   <XCircle className="h-3.5 w-3.5" />
@@ -303,7 +707,7 @@ export default function CaseDetailPage() {
           onUploaded={(updated) => {
             setVerification(updated);
             setMessage(
-              `Document added. Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status}).`
+              `Document added. Advisory Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status}).`
             );
           }}
         />
@@ -318,7 +722,8 @@ export default function CaseDetailPage() {
               <Lock className="h-4 w-4 text-blue-600" />
               Security Hash (SHA-256)
             </span>
-            <span className="font-mono text-xs font-medium text-blue-800">
+            <span className="inline-flex items-center gap-1 font-mono text-xs font-medium text-blue-800">
+              <CheckCircle2 className="h-3.5 w-3.5 text-blue-600" />
               Hash Match: {verification.cryptoIntegrity?.hashesMatch ? 'Yes' : 'No'}
             </span>
           </div>
@@ -360,7 +765,7 @@ export default function CaseDetailPage() {
             >
               <div>
                 <span className="font-mono font-semibold text-gray-900">
-                  {log.from_status ? `${log.from_status} → ${log.to_status}` : log.to_status}
+                  {log.from_status ? `${log.from_status} → ${log.to_status}` : log.action_type}
                 </span>
                 <span className="ml-2 text-gray-700">{log.reason}</span>
               </div>

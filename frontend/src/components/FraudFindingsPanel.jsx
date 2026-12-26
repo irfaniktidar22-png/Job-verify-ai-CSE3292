@@ -22,7 +22,7 @@ export default function FraudFindingsPanel({ verification }) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
         <div>
           <h3 className="text-sm font-semibold text-gray-900">
-            Smart Fake &amp; Edit Check (0–100)
+            AI Screening &amp; Consistency Check (Advisory Only, 0–100)
           </h3>
           <p className="text-xs text-gray-500">
             Checks passed: {summary.checksPassed ?? '—'} of {summary.totalChecks ?? 8}

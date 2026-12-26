@@ -1,112 +1,85 @@
-# Job Verify AI (CSE Project)
+# JobVerify AI (CSE3292 Project)
 
-> **Project:** CSE Project  
 > **Coverage:** All **64 Districts** across **8 Divisions** of Bangladesh  
-> **Tech Stack:** React + Tailwind CSS (Vite) • Node.js + Express • SQLite (`node:sqlite`) • SHA-256 & QR Code
+> **Tech Stack:** React + Tailwind CSS (Vite) • Node.js + Express • SQLite (`node:sqlite`) • AES-256-GCM PII Encryption • SHA-256 & QR Code • Native PDF 1.4 Report Generator
 
-**Job Verify AI** is a complete document and employment verification system built for university software engineering evaluation (CSE Project). Candidates can register, upload NID cards, academic certificates, and job experience letters, and track their **Document Verification Status**. Recruiters can review candidate submissions, approve or flag requests, and generate a **QR code + Security Hash (SHA-256)** that anyone can check online without logging in.
+**JobVerify AI** is an evidence-based document and employment verification platform MVP built for university software engineering evaluation (CSE3292). It connects **Candidates**, **Recruiters**, and **Verification Administrators** through role-based dashboards, explicit candidate consent management, advisory OCR & consistency screening, mandatory source-evidence verification, downloadable PDF reports, and public QR/SHA-256 verification.
 
 ---
 
-## 1. Main Features
+## 1. Three Dashboards & Core Features
 
 1. **Candidate Dashboard (`/candidate`)**
-   - Edit personal details (NID number, date of birth, district, education, and job info).
-   - **Add Document** (`NID_FRONT`, `NID_BACK`, `SSC_HSC_CERTIFICATE`, `UNIVERSITY_DEGREE`, `EXPERIENCE_LETTER`, `OTHER`).
-   - Click **Verify Document** to run text extraction (OCR) and editing/mismatch checks.
-   - Track status (`Pending → Under Review → Verified / Flagged / Rejected`), view **My Documents**, download a verification report, and share a QR code.
+   - Register/login, manage profile & Bangladeshi NID (encrypted at rest via AES-256-GCM + HMAC blind index).
+   - Upload documents (`NID_FRONT`, `NID_BACK`, `SSC_HSC_CERTIFICATE`, `UNIVERSITY_DEGREE`, `EXPERIENCE_LETTER`, `OTHER`) with magic-byte validation and authenticated private streaming (`/api/documents/:docId/content`).
+   - Grant or revoke **Recruiter Access Consent** per request (`Consent` tab).
+   - Track live status via Server-Sent Events (SSE), view OCR & advisory consistency results, and download **PDF verification reports**.
 
 2. **Recruiter Dashboard (`/recruiter`)**
-   - Filter verification requests by status, risk level, district (all 64 districts), or search text.
-   - Request verification for an existing or new candidate.
-   - Review uploaded documents and approve, flag, or reject requests with notes.
-   - View 64-district summary stats and switch service plans.
+   - Initiate verification requests for existing or invited candidates (enforces plan quota and triggers explicit candidate consent).
+   - View **only** organization-requested or consented cases, filter by status, risk level, or all 64 districts.
+   - Submit **Manual Review Checklists** and institutional/HR **Source Evidence** (`SUBMITTED` for Admin verification).
 
-3. **Public Check QR / Token (`/verify` and `/verify/:token`)**
-   - Anyone can verify a token (such as `JV-BD-2026-104821`) or a 64-character SHA-256 hash without logging in.
-   - Recomputes the SHA-256 hash on the server to confirm the record has not been changed, while masking full NID digits.
+3. **Admin Dashboard (`/admin`)**
+   - Monitor platform KPIs, live vs. synthetic demo cases, and 64-district coverage.
+   - Adjudicate submitted source evidence (`VERIFIED_BY_SOURCE` / `REJECTED`), record manual verification checklists, and perform final `VERIFIED` approval (strictly blocked without verified source evidence).
+   - Manage user/organization accounts (`ACTIVE` / `SUSPENDED`), inspect hash-chained **Global Audit Logs**, and verify **Source & Integration Status** (transparently confirming zero fabricated government APIs).
 
----
-
-## 2. Document Verification Status Flow
-
-Status updates are checked in [`backend/src/services/stateMachine.js`](backend/src/services/stateMachine.js). Invalid status jumps (like skipping directly from `PENDING` to `VERIFIED`) return HTTP `409 Conflict`.
-
-```
-                  ┌──────────────────────────────────┐
-                  ▼                                  │
-[PENDING] ──▶ [UNDER_REVIEW] ──▶ [VERIFIED] ───▶ [FLAGGED]
-    │               │                                ▲
-    │               ├───────────────────────────────┘
-    │               ▼
-    └──────────▶ [REJECTED] ──(resubmit docs)──▶ [PENDING]
-```
+4. **Public QR / Token Validation (`/verify` and `/verify/:token`)**
+   - Validate any `JV-BD-YYYY-XXXXXX` token or 64-character SHA-256 payload hash without logging in.
+   - Recomputes payload SHA-256 on the server, shows verified source evidence citations (with masked NID), downloads public PDF/JSON reports, and checks original files via SHA-256 comparison (`check-file`).
 
 ---
 
-## 3. Document Checks & Text Extraction
+## 2. Three-Layer Verification Integrity Policy
 
-- **Text Extraction (`backend/src/services/ocrService.js`)**: Supports Gemini Vision (`GEMINI_API_KEY`), OpenAI Vision (`OPENAI_API_KEY`), Tesseract CLI, or built-in offline PDF/PNG text and metadata reading (`auto` mode works with zero API keys).
-- **8-Point Fraud & Tampering Check (`backend/src/services/fraudDetector.js`)**:
-  1. File header vs. uploaded file type check (`%PDF-`, PNG, JPEG, WebP).
-  2. Editing tool detection in metadata (Photoshop, GIMP, Canva, Picsart, Illustrator, iLovePDF, etc.).
-  3. PDF modified date vs. creation date check.
-  4. Duplicate file hash check across different candidate accounts.
-  5. Name comparison between profile and uploaded documents.
-  6. Bangladesh NID format check (10, 13, or 17 digits) and 17-digit birth year prefix check.
-  7. Age (`>= 18`), graduation year, and employment date checks.
-  8. University CGPA (`<= 4.00`), SSC/HSC GPA (`<= 5.00`), and OCR readability checks.
+- **Layer 1 — AI / OCR Screening (Advisory Only):** Binary metadata inspection, 11 editing-tool signatures, PDF date checks, duplicate SHA-256 detection, and 8-point consistency scoring generate a `0–100` advisory risk score. AI screening **never** classifies a document as authentic alone.
+- **Layer 2 — Manual Review Checklist:** Recruiters and Admins record structured verification observations and decisions.
+- **Layer 3 — Mandatory Source Evidence Gate:** Transitioning any case to `VERIFIED` enforces a hard backend gate (`422 SOURCE_EVIDENCE_REQUIRED`) requiring at least one `VERIFIED_BY_SOURCE` institutional/employer/notary evidence record (and live non-test cases cannot use sandbox test evidence).
 
----
-
-## 4. Project Structure
-
-```
-Job-verify-ai-CSE3292/
-├── backend/
-│   ├── src/
-│   │   ├── config/env.js
-│   │   ├── data/bangladeshDistricts.js   # All 64 districts across 8 divisions
-│   │   ├── db/database.js                # SQLite schema & connection
-│   │   ├── db/seed.js                    # Sample candidates, recruiters & test PDFs/PNGs
-│   │   ├── middleware/                   # Auth & file upload validation
-│   │   ├── routes/                       # auth, districts, candidate, recruiter, verifications, publicVerify
-│   │   ├── services/                     # stateMachine, ocrService, fraudDetector, cryptoReport, storageService, pipelineService
-│   │   └── utils/sampleDocsGenerator.js  # Sample PNG & PDF generator
-│   └── tests/pipeline.test.js            # Automated test suite (node --test)
-├── frontend/
-│   └── src/
-│       ├── components/                   # Navbar, StatusBadge, StateTimeline, DistrictSelector, FraudFindingsPanel, PrintableReportModal, AccountPlans, DocumentUploadCard, OcrExtractionCard
-│       ├── pages/                        # LandingPage, AuthPage, CandidateDashboard, RecruiterDashboard, CaseDetailPage, PublicVerifyPage
-│       └── utils/docTypes.js             # Human-readable document type labels
-├── samples/                              # Ready-to-upload clean & edited sample PDF/PNG files
-├── scripts/dev.js                        # Starts backend + frontend dev servers together
-└── package.json
+```text
+[PENDING] ──▶ [UNDER_REVIEW] ──▶ [VERIFIED] (Admin + Verified Source Evidence + SHA-256 + QR)
+    │               │                 │
+    │               ▼                 ▼
+    └──────────▶ [FLAGGED] ◀──────────┘
+                    │
+                    ▼
+                [REJECTED] ──(resubmit docs)──▶ [PENDING]
 ```
 
 ---
 
-## 5. How to Run
+## 3. OCR & PDF Generation Notes
+
+- **OCR (`backend/src/services/ocrService.js`):** Extracts embedded PDF streams (`Tj`/`TJ` + `FlateDecode`), PNG `tEXt`/`iTXt` chunks, and EXIF/XMP metadata locally. Supports optional `tesseract.js` / local `tesseract` CLI / Gemini Vision / OpenAI Vision when installed or configured; unreadable images without extracted text honestly report low OCR confidence for manual review rather than fabricating profile fields.
+- **PDF Reports (`backend/src/services/pdfReportService.js`):** Generates binary `%PDF-1.4` verification reports directly on the backend with embedded QR PNG images (via `pngjs` + `zlib`), masked NID, AI advisory disclaimer, verified source evidence citations, SHA-256 checksum, and a `SYNTHETIC DEMONSTRATION DATA` banner on test cases.
+
+---
+
+## 4. Installation & Running Locally
 
 ### Prerequisites
-- **Node.js >= 22.13** (uses built-in `node:sqlite`)
+- **Node.js >= 22.13** (uses built-in `node:sqlite` and `node:test`)
 
-### Install Dependencies
+### 1. Install Dependencies
+*(If packages are not already installed in `backend/node_modules` and `frontend/node_modules`)*
 ```bash
 npm run install:all
 ```
 
-### Seed Sample Data
+### 2. Seed Synthetic Demo Data
+*(Note: Starting the server also auto-seeds demo records if absent while preserving custom users)*
 ```bash
 npm run seed
 ```
 
-### Run App (Backend `:5000` + Frontend `:5173`)
+### 3. Run Application (Backend `:5000` + Frontend `:5173`)
 ```bash
 npm run dev
 ```
+Open [http://localhost:5173](http://localhost:5173).
 
-### Run Tests & Build
+### 4. Run Tests & Production Build
 ```bash
 npm test
 npm run build
@@ -114,11 +87,19 @@ npm run build
 
 ---
 
-## 6. Demo Accounts (Password: `Demo@1234`)
+## 5. Synthetic Demonstration Accounts (Test Data Only)
 
+> All seeded demo accounts and sample files are tagged `is_test_data = 1` and labeled as synthetic demo data. Password for all demo accounts: **`Demo@1234`**
+
+- **Admin (Platform Governance):** `admin@demo.jobverify.bd`
 - **Recruiter (Sonali Tech & RMG Holdings):** `hr@sonalitech.demo.jobverify.bd`
 - **Recruiter (Padma Commercial Bank PLC):** `compliance@padmabank.demo.jobverify.bd`
 - **Candidate (Verified — Dhaka):** `nusrat.dhaka@demo.jobverify.bd` (`JV-BD-2026-104821`)
+- **Candidate (Verified — Cumilla):** `mahmudul.cumilla@demo.jobverify.bd` (`JV-BD-2026-209314`)
+- **Candidate (Verified — Rangpur):** `farhana.rangpur@demo.jobverify.bd` (`JV-BD-2026-318450`)
+- **Candidate (Verified — Mymensingh):** `tasnim.mymensingh@demo.jobverify.bd` (`JV-BD-2026-412908`)
 - **Candidate (Under Review — Sylhet):** `sadia.sylhet@demo.jobverify.bd`
+- **Candidate (Under Review — Barishal):** `mehedi.barishal@demo.jobverify.bd`
 - **Candidate (Flagged — Gazipur):** `tariqul.gazipur@demo.jobverify.bd`
 - **Candidate (Pending — Bogura):** `rafiqul.bogura@demo.jobverify.bd`
+- **Candidate (Rejected — Khulna):** `kamrul.khulna@demo.jobverify.bd`

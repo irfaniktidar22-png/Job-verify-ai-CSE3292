@@ -9,8 +9,11 @@ const env = require('./config/env');
 const authRoutes = require('./routes/auth');
 const districtsRoutes = require('./routes/districts');
 const candidateRoutes = require('./routes/candidate');
+const consentsRoutes = require('./routes/consents');
 const recruiterRoutes = require('./routes/recruiter');
+const adminRoutes = require('./routes/admin');
 const verificationsRoutes = require('./routes/verifications');
+const documentsRoutes = require('./routes/documents');
 const publicVerifyRoutes = require('./routes/publicVerify');
 
 const MIME_BY_EXT = {
@@ -29,7 +32,6 @@ function createFileMiddleware(baseDir) {
     const cleanRelPath = decodeURIComponent(req.path || '').replace(/^\/+/, '');
     const targetPath = path.resolve(resolvedBase, cleanRelPath);
 
-    // Block directory traversal outside baseDir
     if (targetPath !== resolvedBase && !targetPath.startsWith(`${resolvedBase}${path.sep}`)) {
       return res.status(403).type('text/plain').send('Access denied.');
     }
@@ -48,7 +50,6 @@ function createFileMiddleware(baseDir) {
     const filename = path.basename(targetPath).replace(/"/g, '');
     const disposition = req.query.download === '1' ? 'attachment' : 'inline';
 
-    // Remove restrictive headers that can block inline PDF/image viewing in browsers or iframes
     res.removeHeader('X-Download-Options');
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Cross-Origin-Opener-Policy');
@@ -81,9 +82,14 @@ function createApp() {
     app.use(morgan('dev'));
   }
 
-  // Serve uploaded documents and sample test files with proper inline Content-Type headers
-  fs.mkdirSync(env.uploadDir, { recursive: true });
-  app.use('/uploads', createFileMiddleware(env.uploadDir));
+  // Only synthetic sample files are served statically; real candidate uploads require auth via /api/documents/:docId/content
+  fs.mkdirSync(path.join(env.uploadDir, 'samples'), { recursive: true });
+  app.use('/uploads/samples', createFileMiddleware(path.join(env.uploadDir, 'samples')));
+  app.use('/uploads', (_req, res) => {
+    return res.status(401).json({
+      error: 'Direct unauthenticated access to uploaded PII documents is disabled. Use /api/documents/:docId/content.',
+    });
+  });
 
   const samplesDir = path.resolve(__dirname, '../../samples');
   if (fs.existsSync(samplesDir)) {
@@ -93,7 +99,7 @@ function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      service: 'Job Verify AI',
+      service: 'JobVerify AI',
       coverage: '64 Districts of Bangladesh',
       ocrProvider: env.ocrProvider,
       storageDriver: env.storageDriver,
@@ -104,11 +110,13 @@ function createApp() {
   app.use('/api/auth', authRoutes);
   app.use('/api/districts', districtsRoutes);
   app.use('/api/candidate', candidateRoutes);
+  app.use('/api/consents', consentsRoutes);
   app.use('/api/recruiter', recruiterRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/verifications', verificationsRoutes);
+  app.use('/api/documents', documentsRoutes);
   app.use('/api/public', publicVerifyRoutes);
 
-  // Serve built frontend in production when frontend/dist exists
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
   if (fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist));
@@ -117,7 +125,6 @@ function createApp() {
     });
   }
 
-  // Central error handler
   app.use((err, _req, res, _next) => {
     const status = err.statusCode || (err.name === 'MulterError' ? 400 : 500);
     if (status >= 500 && env.nodeEnv !== 'test') {

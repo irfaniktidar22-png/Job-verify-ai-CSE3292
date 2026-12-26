@@ -6,16 +6,16 @@ import {
   Search,
   MapPin,
   CreditCard,
-  Printer,
+  FileDown,
   ArrowRight,
+  Lock,
   X,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, downloadAuthenticatedFile } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import DistrictSelector from '../components/DistrictSelector';
 import AccountPlans from '../components/AccountPlans';
-import PrintableReportModal from '../components/PrintableReportModal';
 
 export default function RecruiterDashboard() {
   const { setUser } = useAuth();
@@ -24,6 +24,7 @@ export default function RecruiterDashboard() {
   const [activeTab, setActiveTab] = useState('queue');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [districtFilter, setDistrictFilter] = useState('ALL');
@@ -31,7 +32,6 @@ export default function RecruiterDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [showRequestModal, setShowRequestModal] = useState(false);
-  const [printReportData, setPrintReportData] = useState(null);
   const [reqForm, setReqForm] = useState({
     candidateEmail: '',
     candidateName: '',
@@ -73,6 +73,7 @@ export default function RecruiterDashboard() {
     e.preventDefault();
     setSubmittingReq(true);
     setReqError('');
+    setMessage('');
     try {
       await apiRequest('/api/recruiter/requests', {
         method: 'POST',
@@ -87,6 +88,7 @@ export default function RecruiterDashboard() {
         district: 'Dhaka',
         targetRole: 'Software Engineer',
       });
+      setMessage('Verification request sent. Candidate must grant consent before documents are visible.');
       await loadDashboard();
     } catch (err) {
       setReqError(err.message);
@@ -95,10 +97,12 @@ export default function RecruiterDashboard() {
     }
   };
 
-  const handleOpenReport = async (id) => {
+  const handleDownloadPdf = async (v) => {
     try {
-      const res = await apiRequest(`/api/verifications/${id}`);
-      setPrintReportData(res.verification);
+      await downloadAuthenticatedFile(
+        `/api/verifications/${v.id}/report.pdf`,
+        `job-verify-report-${v.verification_token || v.id.slice(0, 8)}.pdf`
+      );
     } catch (err) {
       setError(err.message);
     }
@@ -126,7 +130,6 @@ export default function RecruiterDashboard() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-      {/* Header Card */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-600 text-white">
@@ -138,7 +141,7 @@ export default function RecruiterDashboard() {
                 {recruiter?.organization_name || 'Recruiter Dashboard'}
               </h1>
               <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                Recruiter Dashboard
+                Consent-Scoped Queue
               </span>
             </div>
             <p className="text-xs text-gray-500">
@@ -158,16 +161,20 @@ export default function RecruiterDashboard() {
         </button>
       </div>
 
+      {message && (
+        <div className="mt-4 rounded-lg border border-green-200 bg-green-50 px-4 py-2.5 text-xs font-medium text-green-800">
+          {message}
+        </div>
+      )}
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
           {error}
         </div>
       )}
 
-      {/* Summary Stats */}
       <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-          <span className="text-xs text-gray-500">Total Requests</span>
+          <span className="text-xs text-gray-500">Organization Requests</span>
           <p className="mt-1 text-2xl font-bold text-gray-900">{stats.total || 0}</p>
         </div>
         <div className="rounded-xl border border-green-200 bg-green-50 p-4">
@@ -175,15 +182,16 @@ export default function RecruiterDashboard() {
           <p className="mt-1 text-2xl font-bold text-green-900">{stats.verified || 0}</p>
         </div>
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-          <span className="text-xs font-medium text-amber-800">Pending / Under Review</span>
+          <span className="text-xs font-medium text-amber-800">Pending / Review</span>
           <p className="mt-1 text-2xl font-bold text-amber-900">
             {(stats.pending || 0) + (stats.underReview || 0)}
           </p>
         </div>
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4">
-          <span className="text-xs font-medium text-red-800">Flagged / Rejected</span>
-          <p className="mt-1 text-2xl font-bold text-red-900">
-            {(stats.flagged || 0) + (stats.rejected || 0)}
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+          <span className="text-xs font-medium text-blue-800">Consented / Awaiting</span>
+          <p className="mt-1 text-2xl font-bold text-blue-900">
+            {stats.consented || 0}{' '}
+            <span className="text-xs font-normal">/ {stats.awaitingConsent || 0}</span>
           </p>
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
@@ -195,7 +203,6 @@ export default function RecruiterDashboard() {
         </div>
       </div>
 
-      {/* Tabs */}
       <div className="mt-5 flex flex-wrap gap-2 border-b border-gray-200 pb-3">
         <button
           type="button"
@@ -234,10 +241,8 @@ export default function RecruiterDashboard() {
         </button>
       </div>
 
-      {/* TAB 1: Verification Requests */}
       {activeTab === 'queue' && (
         <div className="mt-5 space-y-4">
-          {/* Quick Status Pills */}
           <div className="flex flex-wrap gap-2">
             {statusChips.map(([key, label]) => (
               <button
@@ -262,7 +267,7 @@ export default function RecruiterDashboard() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search candidate name, token, NID, or role..."
+                placeholder="Search candidate name, token, or role..."
                 className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-xs focus:border-blue-500 focus:outline-none"
               />
             </div>
@@ -296,8 +301,8 @@ export default function RecruiterDashboard() {
                   <tr>
                     <th className="px-4 py-3">Candidate</th>
                     <th className="px-4 py-3">Role &amp; District</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Risk Score</th>
+                    <th className="px-4 py-3">Status &amp; Consent</th>
+                    <th className="px-4 py-3">AI Screening (Advisory)</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -305,7 +310,14 @@ export default function RecruiterDashboard() {
                   {(dashboard?.verifications || []).map((v) => (
                     <tr key={v.id} className="hover:bg-gray-50">
                       <td className="px-4 py-3.5">
-                        <p className="text-sm font-semibold text-gray-900">{v.full_name}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-semibold text-gray-900">{v.full_name}</p>
+                          {v.isTestData && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Demo
+                            </span>
+                          )}
+                        </div>
                         <p className="font-mono text-[11px] text-gray-500">
                           NID: {v.nid_masked} • {v.document_count} file(s)
                         </p>
@@ -317,7 +329,15 @@ export default function RecruiterDashboard() {
                         </p>
                       </td>
                       <td className="px-4 py-3.5">
-                        <StatusBadge status={v.status} size="sm" />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge status={v.status} size="sm" />
+                          {!v.hasConsent && (
+                            <span className="inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-700">
+                              <Lock className="h-3 w-3" />
+                              Consent: {v.consent_status || 'PENDING'}
+                            </span>
+                          )}
+                        </div>
                         {v.verification_token && (
                           <p className="mt-1 font-mono text-[11px] font-medium text-blue-700">
                             {v.verification_token}
@@ -328,31 +348,36 @@ export default function RecruiterDashboard() {
                         <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenReport(v.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                            title="Download Report"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                            Report
-                          </button>
-                          <Link
-                            to={`/cases/${v.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                          >
-                            Review
-                            <ArrowRight className="h-3 w-3" />
-                          </Link>
-                        </div>
+                        {v.hasConsent ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPdf(v)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            >
+                              <FileDown className="h-3.5 w-3.5" />
+                              PDF
+                            </button>
+                            <Link
+                              to={`/cases/${v.id}`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                            >
+                              Review
+                              <ArrowRight className="h-3 w-3" />
+                            </Link>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-gray-500">
+                            Awaiting candidate consent
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
                   {(dashboard?.verifications || []).length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
-                        No verification requests match your filters.
+                        No verification requests for your organization match these filters.
                       </td>
                     </tr>
                   )}
@@ -363,7 +388,6 @@ export default function RecruiterDashboard() {
         </div>
       )}
 
-      {/* TAB 2: All 64 Districts */}
       {activeTab === 'districts' && (
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           {(districtCoverage?.divisions || []).map((div) => (
@@ -405,7 +429,6 @@ export default function RecruiterDashboard() {
         </div>
       )}
 
-      {/* TAB 3: Service Plans */}
       {activeTab === 'plans' && (
         <div className="mt-5">
           <AccountPlans
@@ -419,7 +442,6 @@ export default function RecruiterDashboard() {
         </div>
       )}
 
-      {/* Request Verification Modal */}
       {showRequestModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-xl border border-gray-200 bg-white p-6 shadow-lg">
@@ -434,7 +456,8 @@ export default function RecruiterDashboard() {
               </button>
             </div>
             <p className="mt-2 text-xs text-gray-500">
-              Enter an existing candidate&apos;s email or NID, or invite a new candidate to submit documents.
+              Enter an existing candidate&apos;s email or NID (or invite a new candidate). Candidate
+              consent is required before documents become accessible.
             </p>
 
             {reqError && (
@@ -510,18 +533,13 @@ export default function RecruiterDashboard() {
                   disabled={submittingReq}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                 >
-                  {submittingReq ? 'Creating...' : 'Send Request'}
+                  {submittingReq ? 'Creating...' : 'Send Consent & Request'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-
-      <PrintableReportModal
-        verification={printReportData}
-        onClose={() => setPrintReportData(null)}
-      />
     </div>
   );
 }

@@ -9,12 +9,14 @@ import {
   Copy,
   Check,
   Printer,
+  FileDown,
   PlusCircle,
   Send,
   MapPin,
   ArrowRight,
+  Lock,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, downloadAuthenticatedFile, getStoredToken } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -34,11 +36,13 @@ export default function CandidateDashboard() {
   const [printCase, setPrintCase] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [liveConnected, setLiveConnected] = useState(false);
 
   const [profileForm, setProfileForm] = useState(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [verifyingCase, setVerifyingCase] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState('');
+  const [consentBusyId, setConsentBusyId] = useState('');
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -75,6 +79,42 @@ export default function CandidateDashboard() {
     loadDashboard();
   }, [loadDashboard]);
 
+  const verifications = data?.verifications || [];
+  const activeCase = verifications.find((v) => v.id === selectedCaseId) || verifications[0] || null;
+  const consents = data?.consents || [];
+
+  // Subscribe to SSE live status updates for the active verification case
+  useEffect(() => {
+    if (!activeCase?.id) return undefined;
+    const token = getStoredToken();
+    if (!token || typeof EventSource === 'undefined') return undefined;
+
+    const es = new EventSource(
+      `/api/verifications/${activeCase.id}/events?token=${encodeURIComponent(token)}`
+    );
+    es.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.eventType === 'CONNECTED') {
+          setLiveConnected(true);
+        } else if (
+          ['STATUS_UPDATED', 'CONSENT_UPDATED', 'PIPELINE_COMPLETED', 'DOCUMENT_ADDED'].includes(
+            parsed.eventType
+          )
+        ) {
+          loadDashboard();
+        }
+      } catch {
+        // Ignore heartbeat parse errors
+      }
+    };
+    es.onerror = () => setLiveConnected(false);
+    return () => {
+      setLiveConnected(false);
+      es.close();
+    };
+  }, [activeCase?.id, loadDashboard]);
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-12 text-center text-sm text-gray-500">
@@ -83,8 +123,6 @@ export default function CandidateDashboard() {
     );
   }
 
-  const verifications = data?.verifications || [];
-  const activeCase = verifications.find((v) => v.id === selectedCaseId) || verifications[0] || null;
   const badge = data?.reusableVerifiedBadge;
 
   const handleCopyVerifyUrl = () => {
@@ -105,7 +143,7 @@ export default function CandidateDashboard() {
         method: 'PUT',
         body: profileForm,
       });
-      setMessage('Profile updated and risk checks refreshed.');
+      setMessage('Profile updated and advisory risk screening refreshed.');
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -142,7 +180,7 @@ export default function CandidateDashboard() {
       const res = await apiRequest(`/api/candidate/verifications/${caseId}/submit`, {
         method: 'POST',
       });
-      setMessage(`Verification check finished. Status: ${res.verification.status}.`);
+      setMessage(`AI screening finished (Status: ${res.verification.status}). Awaiting source evidence & Admin review.`);
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -168,9 +206,34 @@ export default function CandidateDashboard() {
     }
   };
 
+  const handleConsentAction = async (consentId, action) => {
+    setConsentBusyId(consentId);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/api/consents/${consentId}/${action}`, { method: 'POST' });
+      setMessage(`Consent ${action === 'grant' ? 'granted' : 'revoked'} successfully.`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setConsentBusyId('');
+    }
+  };
+
+  const handleDownloadPdf = async (caseObj) => {
+    try {
+      await downloadAuthenticatedFile(
+        `/api/verifications/${caseObj.id}/report.pdf`,
+        `job-verify-report-${caseObj.verification_token || caseObj.id.slice(0, 8)}.pdf`
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-      {/* Header Card */}
       <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
           <div>
@@ -182,10 +245,15 @@ export default function CandidateDashboard() {
                 <MapPin className="h-3 w-3 text-gray-500" />
                 {data?.profile?.district}, {data?.profile?.division}
               </span>
+              {liveConnected && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  ● Live Status Connected
+                </span>
+              )}
             </div>
             <h1 className="mt-2 text-xl font-bold text-gray-900">{data?.profile?.full_name}</h1>
             <p className="mt-0.5 text-xs text-gray-600">
-              {data?.profile?.headline || 'Candidate'} • NID:{' '}
+              {data?.profile?.headline || 'Candidate'} • NID (Encrypted at Rest):{' '}
               <span className="font-mono font-medium">{data?.profile?.nid_number}</span>
             </p>
           </div>
@@ -207,7 +275,6 @@ export default function CandidateDashboard() {
                 <p className="font-mono text-xs font-bold text-gray-900">
                   {badge.verificationToken}
                 </p>
-                <p className="text-[11px] text-gray-600">Scan QR to Verify</p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -226,7 +293,7 @@ export default function CandidateDashboard() {
                     className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700"
                   >
                     <QrCode className="h-3 w-3" />
-                    Check QR / Token
+                    Verify QR
                   </Link>
                 </div>
               </div>
@@ -234,14 +301,16 @@ export default function CandidateDashboard() {
           ) : (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
               <p className="font-semibold text-gray-800">Not Verified Yet</p>
-              <p className="mt-0.5">Add your documents below to receive your verified QR badge.</p>
+              <p className="mt-0.5">
+                Upload documents for OCR screening, then complete source evidence verification.
+              </p>
             </div>
           )}
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm">
+      <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm sm:grid-cols-4">
         <button
           type="button"
           onClick={() => setActiveTab('documents')}
@@ -253,6 +322,18 @@ export default function CandidateDashboard() {
         >
           <FileText className="h-4 w-4" />
           <span>My Documents</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('consents')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            activeTab === 'consents'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 hover:bg-gray-50'
+          }`}
+        >
+          <Lock className="h-4 w-4" />
+          <span>Consent ({consents.length})</span>
         </button>
         <button
           type="button"
@@ -319,24 +400,38 @@ export default function CandidateDashboard() {
                       riskLevel={activeCase.risk_level}
                       riskScore={activeCase.risk_score}
                     />
+                    {activeCase.isTestData && (
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                        Synthetic Demo Data
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1.5 text-sm font-semibold text-gray-900">
                     {activeCase.organization_name} — {activeCase.target_role}
                   </p>
                   <p className="text-xs text-gray-500">
                     Request ID: <span className="font-mono">{activeCase.id.slice(0, 8)}</span> •
-                    District: {activeCase.district}
+                    District: {activeCase.district} • Verified Source Evidence:{' '}
+                    {activeCase.evidenceSummary?.verifiedEvidenceCount || 0}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => handleDownloadPdf(activeCase)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    PDF Report
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPrintCase(activeCase)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Download Report
+                    Print / JSON
                   </button>
 
                   {['PENDING', 'REJECTED', 'FLAGGED'].includes(activeCase.status) && (
@@ -347,7 +442,7 @@ export default function CandidateDashboard() {
                       className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {verifyingCase ? 'Checking...' : 'Verify Document'}
+                      {verifyingCase ? 'Screening...' : 'Run Screening & Submit'}
                     </button>
                   )}
 
@@ -361,6 +456,12 @@ export default function CandidateDashboard() {
                 </div>
               </div>
 
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900">
+                <strong>Transparency Notice:</strong> AI OCR extraction and fraud scoring are
+                advisory screening tools only. Final <code>VERIFIED</code> status requires manual
+                review and verified source evidence.
+              </div>
+
               <StateTimeline verification={activeCase} />
 
               {activeCase.status !== 'VERIFIED' && (
@@ -368,7 +469,7 @@ export default function CandidateDashboard() {
                   verificationId={activeCase.id}
                   onUploaded={(updated) => {
                     setMessage(
-                      `Document added. Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status || 'Updated'}).`
+                      `Document added. Advisory Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status || 'Updated'}).`
                     );
                     loadDashboard();
                   }}
@@ -399,7 +500,80 @@ export default function CandidateDashboard() {
         </div>
       )}
 
-      {/* TAB 2: My Profile */}
+      {/* TAB 2: Consent Management */}
+      {activeTab === 'consents' && (
+        <div className="mt-5 space-y-3 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="border-b border-gray-100 pb-3">
+            <h2 className="text-base font-semibold text-gray-900">Recruiter Access Consent</h2>
+            <p className="text-xs text-gray-500">
+              Recruiters can only view your uploaded documents and verification case when consent is
+              explicitly granted. You can revoke access at any time.
+            </p>
+          </div>
+
+          {consents.length === 0 ? (
+            <p className="py-6 text-center text-xs text-gray-500">
+              No recruiter consent requests yet.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {consents.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-gray-900">
+                        {c.organization_name || c.recruiter_name}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          c.status === 'GRANTED'
+                            ? 'bg-green-100 text-green-800'
+                            : c.status === 'REVOKED'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-gray-600">
+                      Role: {c.target_role} • Purpose: {c.purpose}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {c.status !== 'GRANTED' && (
+                      <button
+                        type="button"
+                        disabled={consentBusyId === c.id}
+                        onClick={() => handleConsentAction(c.id, 'grant')}
+                        className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-60"
+                      >
+                        Grant Access
+                      </button>
+                    )}
+                    {c.status === 'GRANTED' && (
+                      <button
+                        type="button"
+                        disabled={consentBusyId === c.id}
+                        onClick={() => handleConsentAction(c.id, 'revoke')}
+                        className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60"
+                      >
+                        Revoke Access
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: My Profile */}
       {activeTab === 'profile' && profileForm && (
         <form
           onSubmit={handleSaveProfile}
@@ -539,7 +713,7 @@ export default function CandidateDashboard() {
         </form>
       )}
 
-      {/* TAB 3: Requests */}
+      {/* TAB 4: Requests */}
       {activeTab === 'history' && (
         <div className="mt-5 space-y-3">
           <div className="flex items-center justify-between">

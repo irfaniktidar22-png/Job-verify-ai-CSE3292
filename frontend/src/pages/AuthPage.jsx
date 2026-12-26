@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldCheck, UserCheck, Building2, Eye, EyeOff, RefreshCw } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, getDashboardPath } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import DistrictSelector from '../components/DistrictSelector';
 import { StatusBadge } from '../components/StatusBadge';
@@ -55,7 +55,7 @@ export default function AuthPage() {
       if (attempt < 2) {
         setTimeout(() => loadDemoAccounts(attempt + 1), 700);
       } else {
-        setDemoError('Could not load demo accounts. Check that the backend server is running.');
+        setDemoError('Could not load synthetic demo accounts. Check that the backend server is running.');
         setLoadingDemo(false);
       }
     }
@@ -74,7 +74,7 @@ export default function AuthPage() {
   };
 
   const redirectByRole = (userRole) => {
-    navigate(userRole === 'recruiter' ? '/recruiter' : '/candidate');
+    navigate(getDashboardPath(userRole));
   };
 
   const handleSubmit = async (e) => {
@@ -123,6 +123,12 @@ export default function AuthPage() {
     }
   };
 
+  const roleBadgeClass = (accRole) => {
+    if (accRole === 'admin') return 'bg-purple-700 text-white';
+    if (accRole === 'recruiter') return 'bg-gray-800 text-white';
+    return 'bg-blue-600 text-white';
+  };
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       {user && (
@@ -132,16 +138,15 @@ export default function AuthPage() {
             below will switch to that account.
           </span>
           <Link
-            to={user.role === 'recruiter' ? '/recruiter' : '/candidate'}
+            to={getDashboardPath(user.role)}
             className="rounded-md bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700"
           >
-            Go to {user.role === 'recruiter' ? 'Recruiter Dashboard' : 'Candidate Dashboard'}
+            Go to Dashboard
           </Link>
         </div>
       )}
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left: Login / Register Form */}
         <div className="lg:col-span-6">
           <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
             <div className="flex items-center gap-2 text-blue-700">
@@ -183,7 +188,7 @@ export default function AuthPage() {
                 <>
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-gray-700">
-                      Account Type
+                      Account Type (Admin accounts are provisioned internally)
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -350,11 +355,15 @@ export default function AuthPage() {
           </div>
         </div>
 
-        {/* Right: Quick Demo Accounts */}
         <div className="lg:col-span-6">
           <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-gray-900">Demo Accounts (Quick Login)</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-gray-900">Synthetic Demo Accounts</h2>
+                <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-800">
+                  Test Data Only
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => loadDemoAccounts(0)}
@@ -365,7 +374,8 @@ export default function AuthPage() {
               </button>
             </div>
             <p className="mt-1 text-xs text-gray-600">
-              Click any sample account to log in directly (Password:{' '}
+              Click any synthetic demonstration account (Admin, Recruiter, or Candidate) to sign in
+              (Password:{' '}
               <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono font-semibold">
                 Demo@1234
               </code>
@@ -378,7 +388,7 @@ export default function AuthPage() {
               </div>
             )}
 
-            <div className="mt-4 space-y-2">
+            <div className="mt-4 max-h-[540px] space-y-2 overflow-y-auto pr-1">
               {loadingDemo && demoAccounts.length === 0 ? (
                 <p className="py-6 text-center text-xs text-gray-500">Loading demo accounts...</p>
               ) : (
@@ -393,23 +403,25 @@ export default function AuthPage() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium capitalize ${
-                            acc.role === 'recruiter'
-                              ? 'bg-gray-800 text-white'
-                              : 'bg-blue-600 text-white'
-                          }`}
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium capitalize ${roleBadgeClass(
+                            acc.role
+                          )}`}
                         >
                           {acc.role}
                         </span>
                         <span className="truncate text-sm font-semibold text-gray-900">
-                          {acc.role === 'recruiter' ? acc.organization_name : acc.full_name}
+                          {acc.role === 'recruiter'
+                            ? acc.organization_name
+                            : acc.full_name}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate font-mono text-[11px] text-gray-500">
                         {acc.email} •{' '}
-                        {acc.role === 'recruiter'
-                          ? acc.organization_type
-                          : `${acc.district}, ${acc.division}`}
+                        {acc.role === 'admin'
+                          ? 'Platform Governance'
+                          : acc.role === 'recruiter'
+                            ? acc.organization_type
+                            : `${acc.district}, ${acc.division}`}
                       </p>
                     </div>
 

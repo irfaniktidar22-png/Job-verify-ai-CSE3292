@@ -1,5 +1,7 @@
-const crypto = require('node:crypto');
 const { sealVerificationPayload } = require('./cryptoReport');
+const { appendSqliteAuditLog } = require('./auditService');
+const { checkEvidenceGate } = require('./evidenceService');
+const { publishVerificationEvent } = require('./liveEventsService');
 
 const STATUS = {
   PENDING: 'PENDING',
@@ -22,39 +24,8 @@ function canTransition(fromStatus, toStatus) {
   return allowed.includes(toStatus);
 }
 
-function recordAuditLog(db, {
-  verificationId,
-  fromStatus = null,
-  toStatus,
-  actorId = null,
-  actorRole = 'system',
-  actorName = 'Job Verify AI',
-  actionType = 'STATUS_UPDATED',
-  reason = '',
-  metadata = {},
-  createdAt = new Date().toISOString(),
-}) {
-  const id = crypto.randomUUID();
-  db.prepare(`
-    INSERT INTO audit_logs (
-      id, verification_id, from_status, to_status,
-      actor_id, actor_role, actor_name, action_type,
-      reason, metadata_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    verificationId,
-    fromStatus,
-    toStatus,
-    actorId,
-    actorRole,
-    actorName,
-    actionType,
-    reason,
-    JSON.stringify(metadata || {}),
-    createdAt
-  );
-  return id;
+function recordAuditLog(db, opts) {
+  return appendSqliteAuditLog(db, opts);
 }
 
 async function transitionVerification(db, {
@@ -93,6 +64,17 @@ async function transitionVerification(db, {
     throw err;
   }
 
+  // Enforce evidence-based verification: AI/OCR screening alone can NEVER classify a case as VERIFIED
+  if (toStatus === STATUS.VERIFIED) {
+    const gate = checkEvidenceGate(db, current);
+    if (!gate.satisfied) {
+      const err = new Error(gate.reason);
+      err.statusCode = 422;
+      err.code = 'SOURCE_EVIDENCE_REQUIRED';
+      throw err;
+    }
+  }
+
   const now = new Date().toISOString();
   const timestampUpdates = {
     submitted_at: current.submitted_at,
@@ -108,9 +90,8 @@ async function transitionVerification(db, {
   if (toStatus === STATUS.FLAGGED) timestampUpdates.flagged_at = now;
   if (toStatus === STATUS.REJECTED) timestampUpdates.rejected_at = now;
 
-  const nextNotes = reviewerNotes !== null && reviewerNotes !== undefined
-    ? reviewerNotes
-    : current.reviewer_notes;
+  const nextNotes =
+    reviewerNotes !== null && reviewerNotes !== undefined ? reviewerNotes : current.reviewer_notes;
 
   db.prepare(`
     UPDATE verifications
@@ -143,6 +124,8 @@ async function transitionVerification(db, {
     actorRole: actor?.role || 'system',
     actorName: actor?.name || 'Job Verify AI',
     actionType: 'STATUS_UPDATED',
+    targetType: 'verification',
+    targetId: verificationId,
     reason: reason || `Status changed from ${current.status} to ${toStatus}`,
     metadata,
     createdAt: now,
@@ -164,6 +147,8 @@ async function transitionVerification(db, {
       actorRole: 'system',
       actorName: 'QR & Hash Generator',
       actionType: 'QR_GENERATED',
+      targetType: 'verification',
+      targetId: verificationId,
       reason: `Created verification token ${sealed.verificationToken} with SHA-256 hash`,
       metadata: {
         verificationToken: sealed.verificationToken,
@@ -178,6 +163,12 @@ async function transitionVerification(db, {
       WHERE id = ?
     `).run(now, current.candidate_profile_id);
   }
+
+  publishVerificationEvent(verificationId, 'STATUS_UPDATED', {
+    fromStatus: current.status,
+    toStatus,
+    actorRole: actor?.role || 'system',
+  });
 
   return db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
 }

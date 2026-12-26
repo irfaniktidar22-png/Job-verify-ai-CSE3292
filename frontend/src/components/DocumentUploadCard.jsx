@@ -117,7 +117,7 @@ export default function DocumentUploadCard({ verificationId, onUploaded }) {
       {samples.length > 0 && (
         <div className="mt-4 border-t border-gray-100 pt-3">
           <p className="text-xs font-medium text-gray-500">
-            Sample Test Files (download and upload to test clean vs. tampered files):
+            Synthetic Test Samples (Demo Only — download and upload to test clean vs. tampered files):
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {samples.map((s) => (

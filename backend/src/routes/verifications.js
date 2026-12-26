@@ -1,18 +1,80 @@
 const express = require('express');
 const { getDb } = require('../db/database');
-const { authenticate } = require('../middleware/auth');
-const { transitionVerification } = require('../services/stateMachine');
+const { authenticate, authenticateMediaOrStream } = require('../middleware/auth');
+const { STATUS, transitionVerification } = require('../services/stateMachine');
 const { runVerificationPipeline, hydrateVerification } = require('../services/pipelineService');
+const { hasActiveRecruiterConsent } = require('../services/consentService');
+const {
+  listEvidenceSources,
+  addEvidenceRecord,
+  recordManualReview,
+} = require('../services/evidenceService');
+const { generateVerificationPdfBuffer } = require('../services/pdfReportService');
+const { subscribeVerificationEvents } = require('../services/liveEventsService');
 
 const router = express.Router();
 
-router.use(authenticate);
-
-function authorizeCaseAccess(req, verification) {
+function authorizeCaseAccess(db, req, verification) {
   if (!verification) return false;
-  if (req.user.role === 'recruiter') return true;
-  return req.user.role === 'candidate' && verification.candidate_user_id === req.user.id;
+  if (req.user.role === 'admin') return true;
+  if (req.user.role === 'candidate') {
+    return verification.candidate_user_id === req.user.id;
+  }
+  if (req.user.role === 'recruiter') {
+    return hasActiveRecruiterConsent(db, {
+      recruiterUserId: req.user.id,
+      verificationId: verification.id,
+    });
+  }
+  return false;
 }
+
+router.get('/evidence-sources/catalog', authenticate, (_req, res) => {
+  const db = getDb();
+  return res.json({
+    sources: listEvidenceSources(db, { includeSimulated: true }),
+  });
+});
+
+router.get('/:id/events', authenticateMediaOrStream, (req, res) => {
+  const db = getDb();
+  const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
+  if (!raw) {
+    return res.status(404).json({ error: 'Verification case not found' });
+  }
+  if (!authorizeCaseAccess(db, req, raw)) {
+    return res.status(403).json({ error: 'Consent or authorization required for live stream' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  res.write(
+    `data: ${JSON.stringify({
+      eventType: 'CONNECTED',
+      verificationId: raw.id,
+      status: raw.status,
+      timestamp: new Date().toISOString(),
+    })}\n\n`
+  );
+
+  const unsubscribe = subscribeVerificationEvents(raw.id, (event) => {
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+  });
+
+  const keepAlive = setInterval(() => {
+    res.write(': keepalive\n\n');
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    unsubscribe();
+  });
+});
+
+router.use(authenticate);
 
 router.get('/:id', (req, res) => {
   const db = getDb();
@@ -20,8 +82,10 @@ router.get('/:id', (req, res) => {
   if (!raw) {
     return res.status(404).json({ error: 'Verification case not found' });
   }
-  if (!authorizeCaseAccess(req, raw)) {
-    return res.status(403).json({ error: 'You do not have access to this verification case' });
+  if (!authorizeCaseAccess(db, req, raw)) {
+    return res.status(403).json({
+      error: 'You do not have access to this verification case (candidate consent required for recruiters).',
+    });
   }
 
   const includeFullNid = req.user.role === 'candidate';
@@ -37,7 +101,7 @@ router.post('/:id/run-pipeline', async (req, res, next) => {
     if (!raw) {
       return res.status(404).json({ error: 'Verification case not found' });
     }
-    if (!authorizeCaseAccess(req, raw)) {
+    if (!authorizeCaseAccess(db, req, raw)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -52,7 +116,90 @@ router.post('/:id/run-pipeline', async (req, res, next) => {
     });
 
     return res.json({
-      verification: hydrated,
+      verification: hydrateVerification(db, hydrated.id, {
+        includeFullNid: req.user.role === 'candidate',
+      }),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/evidence', (req, res, next) => {
+  try {
+    const db = getDb();
+    const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
+    if (!raw) {
+      return res.status(404).json({ error: 'Verification case not found' });
+    }
+    if (!['admin', 'recruiter'].includes(req.user.role) || !authorizeCaseAccess(db, req, raw)) {
+      return res.status(403).json({
+        error: 'Only administrators or consented recruiters can submit source evidence.',
+      });
+    }
+
+    const {
+      documentId = null,
+      sourceCode,
+      referenceNumber,
+      verifierContactMasked = '',
+      notes = '',
+      autoVerify = false,
+    } = req.body || {};
+
+    const evidence = addEvidenceRecord(db, {
+      verificationId: raw.id,
+      documentId,
+      sourceCode,
+      referenceNumber,
+      verifierContactMasked,
+      notes,
+      actor: {
+        id: req.user.id,
+        role: req.user.role,
+        name: req.user.organization_name || req.user.full_name,
+      },
+      autoVerify: req.user.role === 'admin' && Boolean(autoVerify),
+    });
+
+    return res.status(201).json({
+      evidence,
+      verification: hydrateVerification(db, raw.id, { includeFullNid: false }),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/manual-review', (req, res, next) => {
+  try {
+    const db = getDb();
+    const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
+    if (!raw) {
+      return res.status(404).json({ error: 'Verification case not found' });
+    }
+    if (!['admin', 'recruiter'].includes(req.user.role) || !authorizeCaseAccess(db, req, raw)) {
+      return res.status(403).json({
+        error: 'Only administrators or consented recruiters can submit manual reviews.',
+      });
+    }
+
+    const { checklist = {}, decision, notes } = req.body || {};
+    const review = recordManualReview(db, {
+      verificationId: raw.id,
+      reviewer: {
+        id: req.user.id,
+        role: req.user.role,
+        name: req.user.organization_name || req.user.full_name,
+      },
+      checklist,
+      decision,
+      notes,
+    });
+
+    return res.status(201).json({
+      manualReview: review,
+      verification: hydrateVerification(db, raw.id, { includeFullNid: false }),
     });
   } catch (err) {
     return next(err);
@@ -67,15 +214,23 @@ router.post('/:id/transition', async (req, res, next) => {
       return res.status(404).json({ error: 'Verification case not found' });
     }
 
-    if (req.user.role !== 'recruiter') {
+    if (!['admin', 'recruiter'].includes(req.user.role) || !authorizeCaseAccess(db, req, raw)) {
       return res.status(403).json({
-        error: 'Only recruiters can update the verification decision.',
+        error: 'Only administrators or consented recruiters can update verification status.',
       });
     }
 
     const { toStatus, reason, reviewerNotes } = req.body || {};
     if (!toStatus) {
       return res.status(400).json({ error: 'toStatus is required' });
+    }
+
+    // Final VERIFIED approval is performed by Admin after verified source evidence
+    if (toStatus === STATUS.VERIFIED && req.user.role !== 'admin') {
+      return res.status(403).json({
+        error:
+          'Final VERIFIED approval requires Administrator adjudication of reliable source evidence. Submit a manual recommendation or source evidence for Admin approval.',
+      });
     }
 
     await transitionVerification(db, {
@@ -104,14 +259,14 @@ router.get('/:id/report', (req, res) => {
   if (!raw) {
     return res.status(404).json({ error: 'Verification case not found' });
   }
-  if (!authorizeCaseAccess(req, raw)) {
+  if (!authorizeCaseAccess(db, req, raw)) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
   const hydrated = hydrateVerification(db, raw.id, { includeFullNid: false });
   const report = {
-    reportTitle: 'Job Verify AI — Verification Report (CSE Project)',
-    courseReference: 'CSE Project',
+    reportTitle: 'JobVerify AI — Verification Report',
+    isTestData: Boolean(hydrated.is_test_data),
     generatedAt: new Date().toISOString(),
     verificationId: hydrated.id,
     verificationToken: hydrated.verification_token || 'NOT_ISSUED_YET',
@@ -130,11 +285,18 @@ router.get('/:id/report', (req, res) => {
       targetRole: hydrated.target_role,
       requestSource: hydrated.request_source,
     },
-    riskAssessment: {
+    aiScreening: {
+      advisoryOnly: true,
+      disclaimer: hydrated.aiScreeningDisclaimer,
       riskScore: hydrated.risk_score,
       riskLevel: hydrated.risk_level,
       findingsCount: hydrated.fraudFindings.length,
       findings: hydrated.fraudFindings,
+    },
+    manualVerification: {
+      evidenceSummary: hydrated.evidenceSummary,
+      evidenceRecords: hydrated.evidence,
+      manualReviews: hydrated.manualReviews,
     },
     cryptographicProof: {
       payloadSha256: hydrated.payload_sha256,
@@ -166,6 +328,30 @@ router.get('/:id/report', (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   }
   return res.json(report);
+});
+
+router.get('/:id/report.pdf', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
+    if (!raw) {
+      return res.status(404).json({ error: 'Verification case not found' });
+    }
+    if (!authorizeCaseAccess(db, req, raw)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const hydrated = hydrateVerification(db, raw.id, { includeFullNid: false });
+    const pdfBuffer = await generateVerificationPdfBuffer(hydrated);
+    const filename = `job-verify-report-${hydrated.verification_token || hydrated.id.slice(0, 8)}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(pdfBuffer);
+  } catch (err) {
+    return next(err);
+  }
 });
 
 module.exports = router;

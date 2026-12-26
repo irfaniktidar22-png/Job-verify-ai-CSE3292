@@ -7,8 +7,11 @@ const { getDb } = require('./database');
 const { generateSamplePng, generateSamplePdf } = require('../utils/sampleDocsGenerator');
 const { extractDocumentWithOcr } = require('../services/ocrService');
 const { analyzeVerificationFraud } = require('../services/fraudDetector');
-const { STATUS, recordAuditLog, transitionVerification } = require('../services/stateMachine');
+const { encryptPii, computeNidBlindIndex, maskNid } = require('../config/crypto');
+const { STATUS, recordAuditLog, transitionVerification } = require('./../services/stateMachine');
 const { sealVerificationPayload } = require('../services/cryptoReport');
+const { ensureConsentRequest } = require('../services/consentService');
+const { addEvidenceRecord, recordManualReview } = require('../services/evidenceService');
 
 function writeDefenseSampleFiles() {
   const samplesDir = path.resolve(__dirname, '../../../samples');
@@ -110,9 +113,9 @@ async function saveGeneratedDoc(db, {
       id, verification_id, candidate_user_id, doc_type,
       original_filename, stored_filename, storage_path, storage_driver,
       mime_type, file_size, file_sha256,
-      ocr_provider, ocr_confidence, extracted_text,
-      extracted_fields_json, metadata_flags_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ocr_status, ocr_provider, ocr_confidence, extracted_text,
+      extracted_fields_json, metadata_flags_json, is_test_data, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, 1, ?)
   `).run(
     docId,
     verificationId,
@@ -139,6 +142,18 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
   const passwordHash = bcrypt.hashSync('Demo@1234', 10);
   const baseTime = new Date('2026-12-01T09:00:00.000Z');
   const ts = (hoursOffset) => new Date(baseTime.getTime() + hoursOffset * 3600 * 1000).toISOString();
+
+  // 0. Seed Synthetic Platform Admin
+  const admins = [
+    {
+      id: 'admin-system-001',
+      email: 'admin@demo.jobverify.bd',
+      fullName: 'Platform Admin (Demo)',
+      phone: '+8801700998877',
+      orgName: 'JobVerify AI Compliance Board',
+      orgType: 'Platform Governance',
+    },
+  ];
 
   // 1. Seed Recruiters
   const recruiters = [
@@ -639,10 +654,12 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
   ];
 
   const demoUserIds = [
+    ...admins.map((a) => a.id),
     ...recruiters.map((r) => r.id),
     ...candidates.map((c) => c.userId),
   ];
   const demoEmails = [
+    ...admins.map((a) => a.email.toLowerCase()),
     ...recruiters.map((r) => r.email.toLowerCase()),
     ...candidates.map((c) => c.email.toLowerCase()),
   ];
@@ -709,6 +726,9 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
   if (forceReset && !preserveCustomUsers) {
     db.exec(`
       DELETE FROM audit_logs;
+      DELETE FROM manual_reviews;
+      DELETE FROM verification_evidence;
+      DELETE FROM consents;
       DELETE FROM documents;
       DELETE FROM verifications;
       DELETE FROM candidate_profiles;
@@ -734,14 +754,34 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
     ).run(...demoUserIds, ...demoEmails);
   }
 
+  for (const adm of admins) {
+    db.prepare(`
+      INSERT INTO users (
+        id, email, password_hash, full_name, role, account_status, phone,
+        organization_name, organization_type, plan_tier,
+        verification_credits_used, verification_quota, is_test_data, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'admin', 'ACTIVE', ?, ?, ?, 'ENTERPRISE_API', 0, 10000, 1, ?, ?)
+    `).run(
+      adm.id,
+      adm.email,
+      passwordHash,
+      adm.fullName,
+      adm.phone,
+      adm.orgName,
+      adm.orgType,
+      ts(0),
+      ts(0)
+    );
+  }
+
   for (const rec of recruiters) {
     db.prepare(`
       INSERT INTO users (
-        id, email, password_hash, full_name, role, phone,
+        id, email, password_hash, full_name, role, account_status, phone,
         organization_name, organization_type, plan_tier,
         verification_credits_used, verification_quota, api_key_preview,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'recruiter', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_test_data, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'recruiter', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       rec.id,
       rec.email,
@@ -771,27 +811,34 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
     const c = candidates[idx];
     const createdAt = ts(idx + 1);
 
+    const nidEncrypted = encryptPii(c.nid);
+    const nidHmac = computeNidBlindIndex(c.nid);
+    const nidMasked = maskNid(c.nid);
+
     db.prepare(`
       INSERT INTO users (
-        id, email, password_hash, full_name, role, phone,
+        id, email, password_hash, full_name, role, account_status, phone,
         plan_tier, verification_credits_used, verification_quota,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'candidate', ?, 'FREE_CANDIDATE', 0, 999, ?, ?)
+        is_test_data, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'candidate', 'ACTIVE', ?, 'FREE_CANDIDATE', 0, 999, 1, ?, ?)
     `).run(c.userId, c.email, passwordHash, c.fullName, c.phone, createdAt, createdAt);
 
     db.prepare(`
       INSERT INTO candidate_profiles (
-        id, user_id, full_name, nid_number, date_of_birth, phone,
+        id, user_id, full_name, nid_number, nid_encrypted, nid_hmac, nid_masked, date_of_birth, phone,
         division, district, address, headline, target_sector,
         highest_education, institution_name, graduation_year, gpa_or_cgpa,
         current_employer, years_experience, reusable_badge_active,
-        latest_verification_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        latest_verification_id, is_test_data, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)
     `).run(
       c.profileId,
       c.userId,
       c.fullName,
-      c.nid,
+      nidMasked,
+      nidEncrypted,
+      nidHmac,
+      nidMasked,
       c.dob,
       c.phone,
       c.division,
@@ -815,8 +862,8 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
         id, candidate_user_id, candidate_profile_id,
         requested_by_user_id, request_source, organization_name, target_role,
         district, division, status, risk_score, risk_level,
-        verification_token, submitted_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 'LOW', ?, ?, ?, ?)
+        verification_token, is_test_data, submitted_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 'LOW', ?, 1, ?, ?, ?)
     `).run(
       c.verificationId,
       c.userId,
@@ -832,6 +879,16 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
       createdAt,
       createdAt
     );
+
+    if (c.requestedBy) {
+      ensureConsentRequest(db, {
+        candidateUserId: c.userId,
+        recruiterUserId: c.requestedBy,
+        verificationId: c.verificationId,
+        purpose: `${c.orgName} — ${c.targetRole} (Synthetic Demo Consent)`,
+        autoGrant: true,
+      });
+    }
 
     recordAuditLog(db, {
       verificationId: c.verificationId,
@@ -905,18 +962,49 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
     }
 
     if (c.targetStatus === STATUS.VERIFIED) {
+      addEvidenceRecord(db, {
+        verificationId: c.verificationId,
+        sourceCode: 'SANDBOX_TEST_EVIDENCE',
+        referenceNumber: `DEMO-REF-${c.presetToken || c.verificationId.slice(-6)}`,
+        verifierContactMasked: 'demo-registrar@sandbox.jobverify.bd',
+        notes: 'Synthetic source evidence attached by seed harness for demo presentation.',
+        actor: {
+          id: 'admin-system-001',
+          role: 'admin',
+          name: 'Platform Admin (Demo)',
+        },
+        autoVerify: true,
+        isTestData: true,
+      });
+
+      recordManualReview(db, {
+        verificationId: c.verificationId,
+        reviewer: {
+          id: 'admin-system-001',
+          role: 'admin',
+          name: 'Platform Admin (Demo)',
+        },
+        checklist: {
+          identityMatched: true,
+          academicMatched: true,
+          tamperFree: true,
+          sourceEvidenceConfirmed: true,
+        },
+        decision: 'RECOMMEND_VERIFY',
+        notes: 'Synthetic demo case passed AI screening and sandbox source evidence check.',
+      });
+
       await transitionVerification(db, {
         verificationId: c.verificationId,
         toStatus: STATUS.VERIFIED,
         actor: {
-          id: 'rec-padma-002',
-          role: 'recruiter',
-          name: 'Padma Commercial Bank PLC',
+          id: 'admin-system-001',
+          role: 'admin',
+          name: 'Platform Admin (Demo)',
         },
-        reason: 'NID, academic, and work documents verified with low risk.',
-        reviewerNotes: 'All uploaded documents matched profile details.',
+        reason: 'Verified via sandbox source evidence and manual admin review.',
+        reviewerNotes: 'All uploaded documents matched profile details with synthetic demo evidence.',
       });
-      // Keep preset demo token
       if (c.presetToken) {
         db.prepare('UPDATE verifications SET verification_token = ? WHERE id = ?').run(
           c.presetToken,
