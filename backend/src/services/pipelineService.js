@@ -1,5 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
+const env = require('../config/env');
 const storage = require('./storageService');
 const { extractDocumentWithOcr } = require('./ocrService');
 const { analyzeVerificationFraud } = require('./fraudDetector');
@@ -31,7 +33,7 @@ async function ingestDocument(db, {
   });
 
   // Reject binary executables/disguised unknown payloads immediately
-  if (ocrResult.binaryInspection?.detectedMagicType === 'unknown') {
+  if (!['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(ocrResult.binaryInspection?.detectedMagicType)) {
     storage.remove(file.path);
     const err = new Error(
       'Uploaded file signature is unrecognized or unsupported. Upload a valid PDF, PNG, JPEG, or WebP document.'
@@ -47,6 +49,10 @@ async function ingestDocument(db, {
   const docId = crypto.randomUUID();
   const now = new Date().toISOString();
   const effectiveTestFlag = isTestData || verification?.is_test_data ? 1 : 0;
+  // Store relative path inside uploadDir so SQLite DB + uploads folder remain portable across OS/machines
+  const portableRelativePath = path
+    .relative(env.uploadDir, file.path)
+    .replace(/\\/g, '/') || file.filename;
 
   db.prepare(`
     INSERT INTO documents (
@@ -63,7 +69,7 @@ async function ingestDocument(db, {
     docType,
     file.originalname,
     file.filename,
-    file.path,
+    portableRelativePath,
     storage.driver,
     file.mimetype,
     file.size,

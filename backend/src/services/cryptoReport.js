@@ -85,7 +85,7 @@ function buildCanonicalPayload({ verification, profile, documents, evidence = []
   return JSON.stringify(canonicalObject);
 }
 
-async function sealVerificationPayload(db, verificationId) {
+async function sealVerificationPayload(db, verificationId, { baseUrl } = {}) {
   const verification = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
   if (!verification) {
     throw new Error('Verification record not found');
@@ -116,7 +116,10 @@ async function sealVerificationPayload(db, verificationId) {
   });
 
   const payloadSha256 = sha256Hex(canonicalPayloadJson);
-  const verifyUrl = `${env.publicBaseUrl}/verify/${verificationToken}`;
+  const resolvedBaseUrl = (
+    env.hasExplicitBaseUrl ? env.appBaseUrl : baseUrl || env.appBaseUrl
+  ).replace(/\/$/, '');
+  const verifyUrl = `${resolvedBaseUrl}/verify/${verificationToken}`;
 
   const qrDataUrl = await QRCode.toDataURL(verifyUrl, {
     width: 260,

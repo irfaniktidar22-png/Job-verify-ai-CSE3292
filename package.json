@@ -1,16 +1,23 @@
 {
   "name": "job-verify-ai-cse3292",
   "version": "1.0.0",
-  "description": "Job Verify AI - Document and Employment Verification System for all 64 Districts of Bangladesh (CSE Project)",
+  "description": "JobVerify AI - Evidence-Based Document and Employment Verification System for all 64 Districts of Bangladesh",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "ci:all": "npm --prefix backend ci && npm --prefix frontend ci",
+    "setup": "npm run ci:all && npm run build",
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "dev": "node scripts/dev.js",
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix backend start",
     "seed": "npm --prefix backend run seed",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
     "test": "npm --prefix backend test"
   }
 }

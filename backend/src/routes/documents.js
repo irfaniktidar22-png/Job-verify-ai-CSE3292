@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { getDb } = require('../db/database');
 const env = require('../config/env');
-const { authenticateMediaOrStream } = require('../middleware/auth');
+const { authenticate } = require('../middleware/auth');
 const { hasActiveRecruiterConsent } = require('../services/consentService');
 const { appendSqliteAuditLog } = require('../services/auditService');
 
@@ -18,7 +18,7 @@ const MIME_BY_EXT = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-router.get('/:docId/content', authenticateMediaOrStream, (req, res) => {
+router.get('/:docId/content', authenticate, (req, res) => {
   const db = getDb();
   const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(req.params.docId);
   if (!doc) {
@@ -47,7 +47,11 @@ router.get('/:docId/content', authenticateMediaOrStream, (req, res) => {
   }
 
   const baseDir = path.resolve(env.uploadDir);
-  const targetPath = path.resolve(doc.storage_path || path.join(baseDir, doc.stored_filename));
+  // Resolve relative to current env.uploadDir first for cross-PC/Docker portability
+  const relCandidate = doc.stored_filename || doc.storage_path || '';
+  const targetPath = path.isAbsolute(relCandidate)
+    ? path.resolve(relCandidate)
+    : path.resolve(baseDir, relCandidate);
   if (targetPath !== baseDir && !targetPath.startsWith(`${baseDir}${path.sep}`)) {
     return res.status(403).json({ error: 'Invalid storage path' });
   }

@@ -16,7 +16,11 @@ import {
   ArrowRight,
   Lock,
 } from 'lucide-react';
-import { apiRequest, downloadAuthenticatedFile, getStoredToken } from '../api/client';
+import {
+  apiRequest,
+  createVerificationStream,
+  downloadAuthenticatedFile,
+} from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -83,35 +87,33 @@ export default function CandidateDashboard() {
   const activeCase = verifications.find((v) => v.id === selectedCaseId) || verifications[0] || null;
   const consents = data?.consents || [];
 
-  // Subscribe to SSE live status updates for the active verification case
+  // Subscribe to SSE live status updates using short-lived scoped stream tokens
   useEffect(() => {
     if (!activeCase?.id) return undefined;
-    const token = getStoredToken();
-    if (!token || typeof EventSource === 'undefined') return undefined;
+    let teardown = () => {};
+    let cancelled = false;
 
-    const es = new EventSource(
-      `/api/verifications/${activeCase.id}/events?token=${encodeURIComponent(token)}`
-    );
-    es.onmessage = (evt) => {
-      try {
-        const parsed = JSON.parse(evt.data);
-        if (parsed.eventType === 'CONNECTED') {
-          setLiveConnected(true);
-        } else if (
+    createVerificationStream(activeCase.id, {
+      onConnectionChange: (connected) => {
+        if (!cancelled) setLiveConnected(connected);
+      },
+      onEvent: (parsed) => {
+        if (
           ['STATUS_UPDATED', 'CONSENT_UPDATED', 'PIPELINE_COMPLETED', 'DOCUMENT_ADDED'].includes(
             parsed.eventType
           )
         ) {
           loadDashboard();
         }
-      } catch {
-        // Ignore heartbeat parse errors
-      }
-    };
-    es.onerror = () => setLiveConnected(false);
+      },
+    }).then((fn) => {
+      if (cancelled) fn();
+      else teardown = fn;
+    });
+
     return () => {
-      setLiveConnected(false);
-      es.close();
+      cancelled = true;
+      teardown();
     };
   }, [activeCase?.id, loadDashboard]);
 

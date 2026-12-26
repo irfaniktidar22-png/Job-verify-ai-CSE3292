@@ -16,7 +16,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, resolveApiUrl } from '../api/client';
 import { formatDocType } from '../utils/docTypes';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 
@@ -78,7 +78,9 @@ export default function PublicVerifyPage() {
   const handleDownloadJsonReport = async () => {
     const lookup = result?.verificationToken || query.trim();
     if (!lookup) return;
-    const res = await fetch(`/api/public/verify/${encodeURIComponent(lookup)}/report?download=1`);
+    const res = await fetch(
+      resolveApiUrl(`/api/public/verify/${encodeURIComponent(lookup)}/report?download=1`)
+    );
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -91,7 +93,9 @@ export default function PublicVerifyPage() {
   const handleDownloadPdfReport = async () => {
     const lookup = result?.verificationToken || query.trim();
     if (!lookup) return;
-    const res = await fetch(`/api/public/verify/${encodeURIComponent(lookup)}/report.pdf`);
+    const res = await fetch(
+      resolveApiUrl(`/api/public/verify/${encodeURIComponent(lookup)}/report.pdf`)
+    );
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -217,7 +221,13 @@ export default function PublicVerifyPage() {
               )}
               <div>
                 <p className="text-base font-bold">
-                  {result.verified ? 'Document Verified (Source Evidence Confirmed)' : 'Not Verified'}
+                  {result.verified
+                    ? 'Document Verified (Source Evidence Confirmed)'
+                    : result.cryptographicProof?.tamperStatus === 'TAMPERED_HASH_MISMATCH'
+                      ? 'Tampering Detected (SHA-256 Hash Mismatch)'
+                      : result.cryptographicProof?.tamperStatus?.startsWith('REVOKED_OR_')
+                        ? `Verification Revoked or Flagged (${result.status})`
+                        : 'Not Verified'}
                 </p>
                 <p className="font-mono text-xs">
                   Token: {result.verificationToken || '—'} • Hash Match:{' '}

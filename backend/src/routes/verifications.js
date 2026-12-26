@@ -1,6 +1,6 @@
 const express = require('express');
 const { getDb } = require('../db/database');
-const { authenticate, authenticateMediaOrStream } = require('../middleware/auth');
+const { authenticate, authenticateStream, signStreamToken } = require('../middleware/auth');
 const { STATUS, transitionVerification } = require('../services/stateMachine');
 const { runVerificationPipeline, hydrateVerification } = require('../services/pipelineService');
 const { hasActiveRecruiterConsent } = require('../services/consentService');
@@ -36,7 +36,22 @@ router.get('/evidence-sources/catalog', authenticate, (_req, res) => {
   });
 });
 
-router.get('/:id/events', authenticateMediaOrStream, (req, res) => {
+router.post('/:id/stream-token', authenticate, (req, res) => {
+  const db = getDb();
+  const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
+  if (!raw) {
+    return res.status(404).json({ error: 'Verification case not found' });
+  }
+  if (!authorizeCaseAccess(db, req, raw)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  return res.json({
+    streamToken: signStreamToken({ userId: req.user.id, verificationId: raw.id }),
+    expiresInSeconds: 60,
+  });
+});
+
+router.get('/:id/events', authenticateStream, (req, res) => {
   const db = getDb();
   const raw = db.prepare('SELECT * FROM verifications WHERE id = ?').get(req.params.id);
   if (!raw) {
@@ -233,6 +248,8 @@ router.post('/:id/transition', async (req, res, next) => {
       });
     }
 
+    const requestOrigin = req.get('host') ? `${req.protocol}://${req.get('host')}` : null;
+
     await transitionVerification(db, {
       verificationId: raw.id,
       toStatus,
@@ -243,6 +260,7 @@ router.post('/:id/transition', async (req, res, next) => {
       },
       reason: reason || `Reviewer decision: ${toStatus}`,
       reviewerNotes: reviewerNotes !== undefined ? String(reviewerNotes) : null,
+      baseUrl: requestOrigin,
     });
 
     return res.json({

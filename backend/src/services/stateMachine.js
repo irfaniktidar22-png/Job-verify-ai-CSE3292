@@ -35,6 +35,7 @@ async function transitionVerification(db, {
   reason = '',
   metadata = {},
   reviewerNotes = null,
+  baseUrl = null,
 }) {
   const current = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verificationId);
   if (!current) {
@@ -132,7 +133,7 @@ async function transitionVerification(db, {
   });
 
   if (toStatus === STATUS.VERIFIED) {
-    const sealed = await sealVerificationPayload(db, verificationId);
+    const sealed = await sealVerificationPayload(db, verificationId, { baseUrl });
     db.prepare(`
       UPDATE candidate_profiles
       SET reusable_badge_active = 1, latest_verification_id = ?, updated_at = ?

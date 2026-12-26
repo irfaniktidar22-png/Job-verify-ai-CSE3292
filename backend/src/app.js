@@ -22,7 +22,6 @@ const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.txt': 'text/plain; charset=utf-8',
 };
 
 function createFileMiddleware(baseDir) {
@@ -41,7 +40,7 @@ function createFileMiddleware(baseDir) {
         .status(404)
         .type('text/html')
         .send(
-          '<!doctype html><html><body style="font-family:sans-serif;padding:32px;"><h2>Document Not Found</h2><p>This uploaded document could not be found on the server.</p></body></html>'
+          '<!doctype html><html><body style="font-family:sans-serif;padding:32px;"><h2>Document Not Found</h2><p>This sample document could not be found on the server.</p></body></html>'
         );
     }
 
@@ -50,10 +49,7 @@ function createFileMiddleware(baseDir) {
     const filename = path.basename(targetPath).replace(/"/g, '');
     const disposition = req.query.download === '1' ? 'attachment' : 'inline';
 
-    res.removeHeader('X-Download-Options');
-    res.removeHeader('X-Frame-Options');
-    res.removeHeader('Cross-Origin-Opener-Policy');
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-cache');
@@ -64,17 +60,46 @@ function createFileMiddleware(baseDir) {
 
 function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
+
+  const isProd = env.nodeEnv === 'production';
 
   app.use(
     helmet({
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-      contentSecurityPolicy: false,
-      xDownloadOptions: false,
-      xFrameOptions: false,
-      crossOriginOpenerPolicy: false,
+      crossOriginResourcePolicy: { policy: isProd ? 'same-origin' : 'cross-origin' },
+      contentSecurityPolicy: isProd
+        ? {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'"],
+              styleSrc: ["'self'", "'unsafe-inline'"],
+              imgSrc: ["'self'", 'data:', 'blob:'],
+              objectSrc: ["'self'", 'blob:'],
+              frameSrc: ["'self'", 'blob:'],
+              connectSrc: ["'self'", ...env.corsOrigins],
+            },
+          }
+        : false,
+      xFrameOptions: { action: 'sameorigin' },
+      crossOriginOpenerPolicy: isProd ? { policy: 'same-origin' } : false,
     })
   );
-  app.use(cors());
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (!isProd || env.corsOrigins.includes(origin)) {
+          return callback(null, true);
+        }
+        const err = new Error('Origin not allowed by CORS policy');
+        err.statusCode = 403;
+        return callback(err);
+      },
+      credentials: false,
+    })
+  );
+
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true }));
 
@@ -82,24 +107,33 @@ function createApp() {
     app.use(morgan('dev'));
   }
 
-  // Only synthetic sample files are served statically; real candidate uploads require auth via /api/documents/:docId/content
-  fs.mkdirSync(path.join(env.uploadDir, 'samples'), { recursive: true });
-  app.use('/uploads/samples', createFileMiddleware(path.join(env.uploadDir, 'samples')));
+  fs.mkdirSync(env.uploadDir, { recursive: true });
+  if (env.enableDemoAccounts) {
+    fs.mkdirSync(path.join(env.uploadDir, 'samples'), { recursive: true });
+    app.use('/uploads/samples', createFileMiddleware(path.join(env.uploadDir, 'samples')));
+    const samplesDir = path.resolve(__dirname, '../../samples');
+    if (fs.existsSync(samplesDir)) {
+      app.use('/samples', createFileMiddleware(samplesDir));
+    }
+  } else {
+    app.use('/samples', (_req, res) => {
+      return res.status(404).json({ error: 'Demo samples are disabled in production mode.' });
+    });
+  }
+
   app.use('/uploads', (_req, res) => {
     return res.status(401).json({
-      error: 'Direct unauthenticated access to uploaded PII documents is disabled. Use /api/documents/:docId/content.',
+      error:
+        'Direct unauthenticated access to uploaded PII documents is disabled. Use /api/documents/:docId/content.',
     });
   });
-
-  const samplesDir = path.resolve(__dirname, '../../samples');
-  if (fs.existsSync(samplesDir)) {
-    app.use('/samples', createFileMiddleware(samplesDir));
-  }
 
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       service: 'JobVerify AI',
+      environment: env.nodeEnv,
+      demoMode: env.enableDemoAccounts,
       coverage: '64 Districts of Bangladesh',
       ocrProvider: env.ocrProvider,
       storageDriver: env.storageDriver,
@@ -116,6 +150,10 @@ function createApp() {
   app.use('/api/verifications', verificationsRoutes);
   app.use('/api/documents', documentsRoutes);
   app.use('/api/public', publicVerifyRoutes);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
   if (fs.existsSync(frontendDist)) {

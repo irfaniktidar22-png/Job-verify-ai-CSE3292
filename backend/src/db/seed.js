@@ -735,9 +735,9 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
       DELETE FROM users;
     `);
   } else {
-    // Reset only demo records so custom newly-registered users persist across re-seeding
-    const userPlaceholders = demoUserIds.map(() => '?').join(', ');
-    const emailPlaceholders = demoEmails.map(() => '?').join(', ');
+    // Reset only demo candidate verifications so custom user consents & reviews on demo recruiters are never cascaded
+    const candIds = candidates.map((c) => c.userId);
+    const candEmails = candidates.map((c) => c.email.toLowerCase());
     const verPlaceholders = demoVerificationIds.map(() => '?').join(', ');
 
     db.prepare(`DELETE FROM verifications WHERE id IN (${verPlaceholders})`).run(
@@ -750,8 +750,8 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
       );
     }
     db.prepare(
-      `DELETE FROM users WHERE id IN (${userPlaceholders}) OR LOWER(email) IN (${emailPlaceholders})`
-    ).run(...demoUserIds, ...demoEmails);
+      `DELETE FROM users WHERE id IN (${candIds.map(() => '?').join(', ')}) OR LOWER(email) IN (${candEmails.map(() => '?').join(', ')})`
+    ).run(...candIds, ...candEmails);
   }
 
   for (const adm of admins) {
@@ -761,6 +761,11 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
         organization_name, organization_type, plan_tier,
         verification_credits_used, verification_quota, is_test_data, created_at, updated_at
       ) VALUES (?, ?, ?, ?, 'admin', 'ACTIVE', ?, ?, ?, 'ENTERPRISE_API', 0, 10000, 1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        password_hash = excluded.password_hash,
+        full_name = excluded.full_name,
+        account_status = 'ACTIVE',
+        updated_at = excluded.updated_at
     `).run(
       adm.id,
       adm.email,
@@ -782,6 +787,14 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
         verification_credits_used, verification_quota, api_key_preview,
         is_test_data, created_at, updated_at
       ) VALUES (?, ?, ?, ?, 'recruiter', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        password_hash = excluded.password_hash,
+        full_name = excluded.full_name,
+        account_status = 'ACTIVE',
+        organization_name = excluded.organization_name,
+        plan_tier = excluded.plan_tier,
+        verification_quota = excluded.verification_quota,
+        updated_at = excluded.updated_at
     `).run(
       rec.id,
       rec.email,
@@ -1040,9 +1053,17 @@ async function seedDatabase(db, { forceReset = false, preserveCustomUsers = fals
 }
 
 if (require.main === module) {
+  if (env.nodeEnv === 'production' && !process.argv.includes('--force-prod-seed')) {
+    console.error('Refusing to seed synthetic demo data in production mode.');
+    process.exit(1);
+  }
   const wipeAll = process.argv.includes('--wipe');
+  const resetDemo = process.argv.includes('--reset-demo');
   const db = getDb();
-  seedDatabase(db, { forceReset: true, preserveCustomUsers: !wipeAll })
+  seedDatabase(db, {
+    forceReset: wipeAll || resetDemo,
+    preserveCustomUsers: !wipeAll,
+  })
     .then((result) => {
       console.log('Seed completed:', result);
       process.exit(0);

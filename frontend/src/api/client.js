@@ -1,4 +1,13 @@
 const TOKEN_STORAGE_KEY = 'job_verify_ai_token';
+const API_BASE_URL = String(import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+export function resolveApiUrl(path) {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path) || path.startsWith('blob:') || path.startsWith('data:')) {
+    return path;
+  }
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
 
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -18,22 +27,33 @@ export function getDashboardPath(role) {
   return '/candidate';
 }
 
-export function getAuthenticatedMediaUrl(url, { download = false } = {}) {
+export async function fetchAuthenticatedBlobUrl(url) {
   if (!url) return '';
+  const target = resolveApiUrl(url);
   if (!url.startsWith('/api/')) {
-    return download ? `${url}${url.includes('?') ? '&' : '?'}download=1` : url;
+    return target;
   }
   const token = getStoredToken();
-  const params = new URLSearchParams();
-  if (download) params.set('download', '1');
-  if (token) params.set('token', token);
-  const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}${params.toString()}`;
+  const response = await fetch(target, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) {
+    let errMsg = `Failed to load file (${response.status})`;
+    try {
+      const json = await response.json();
+      if (json?.error) errMsg = json.error;
+    } catch {
+      // Ignore JSON parse error
+    }
+    throw new Error(errMsg);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
 }
 
 export async function downloadAuthenticatedFile(url, fallbackFilename = 'download.pdf') {
   const token = getStoredToken();
-  const response = await fetch(url, {
+  const response = await fetch(resolveApiUrl(url), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!response.ok) {
@@ -57,6 +77,48 @@ export async function downloadAuthenticatedFile(url, fallbackFilename = 'downloa
   URL.revokeObjectURL(objectUrl);
 }
 
+export async function createVerificationStream(verificationId, { onEvent, onConnectionChange } = {}) {
+  if (!verificationId || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  let closed = false;
+  let es = null;
+
+  try {
+    const { streamToken } = await apiRequest(`/api/verifications/${verificationId}/stream-token`, {
+      method: 'POST',
+    });
+    if (closed || !streamToken) return () => {};
+
+    es = new EventSource(
+      resolveApiUrl(`/api/verifications/${verificationId}/events?streamToken=${encodeURIComponent(streamToken)}`)
+    );
+    es.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.eventType === 'CONNECTED') {
+          onConnectionChange?.(true);
+        } else {
+          onEvent?.(parsed);
+        }
+      } catch {
+        // Ignore heartbeat parse errors
+      }
+    };
+    es.onerror = () => {
+      onConnectionChange?.(false);
+    };
+  } catch {
+    onConnectionChange?.(false);
+  }
+
+  return () => {
+    closed = true;
+    onConnectionChange?.(false);
+    if (es) es.close();
+  };
+}
+
 export async function apiRequest(path, options = {}) {
   const token = getStoredToken();
   const isFormData = options.body instanceof FormData;
@@ -67,7 +129,7 @@ export async function apiRequest(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...options,
     headers,
     body: isFormData

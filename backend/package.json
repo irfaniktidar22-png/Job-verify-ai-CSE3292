@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Backend API, Verification State Machine, OCR & Fraud Engine, and SHA-256/QR Service for Job Verify AI",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",

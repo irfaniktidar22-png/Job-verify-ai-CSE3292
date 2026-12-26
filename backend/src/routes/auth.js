@@ -73,9 +73,14 @@ router.post('/register', authLimiter, (req, res) => {
   }
 
   const existing = db
-    .prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)')
+    .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)')
     .get(normalizedEmail);
-  if (existing) {
+
+  // Allow claiming a recruiter-invited candidate account (PENDING_CLAIM) via registration
+  const isClaimingInvitedAccount =
+    existing && existing.role === 'candidate' && existing.account_status === 'PENDING_CLAIM' && cleanRole === 'candidate';
+
+  if (existing && !isClaimingInvitedAccount) {
     return res.status(409).json({
       error: 'An account with this email already exists. Please login instead.',
     });
@@ -92,59 +97,31 @@ router.post('/register', authLimiter, (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const userId = crypto.randomUUID();
   const passwordHash = bcrypt.hashSync(String(password), 10);
-
-  const planTier = cleanRole === 'candidate' ? 'FREE_CANDIDATE' : 'PAY_PER_CHECK';
-  const verificationQuota = cleanRole === 'candidate' ? 999 : 25;
-  const apiKeyPreview =
-    cleanRole === 'recruiter' ? `jv_live_${crypto.randomBytes(6).toString('hex')}` : null;
-
+  let userId = existing?.id || crypto.randomUUID();
   let profile = null;
+
   db.exec('BEGIN');
   try {
-    db.prepare(`
-      INSERT INTO users (
-        id, email, password_hash, full_name, role, account_status, phone,
-        organization_name, organization_type, plan_tier,
-        verification_credits_used, verification_quota, api_key_preview,
-        is_test_data, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)
-    `).run(
-      userId,
-      normalizedEmail,
-      passwordHash,
-      cleanFullName,
-      cleanRole,
-      String(phone).trim(),
-      cleanRole === 'recruiter'
-        ? String(organizationName || `${cleanFullName} Organization`).trim()
-        : null,
-      cleanRole === 'recruiter' ? String(organizationType || 'Company').trim() : null,
-      planTier,
-      verificationQuota,
-      apiKeyPreview,
-      now,
-      now
-    );
-
-    if (cleanRole === 'candidate') {
+    if (isClaimingInvitedAccount) {
       const matchedDistrict = findDistrict(district) || findDistrict('Dhaka');
-      const profileId = crypto.randomUUID();
       const defaultDob = dateOfBirth || '1998-05-14';
       const nidEncrypted = encryptPii(cleanNid);
       const nidHmac = computeNidBlindIndex(cleanNid);
       const nidMasked = maskNid(cleanNid);
 
       db.prepare(`
-        INSERT INTO candidate_profiles (
-          id, user_id, full_name, nid_number, nid_encrypted, nid_hmac, nid_masked,
-          date_of_birth, phone, division, district, address, headline, target_sector,
-          is_test_data, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        UPDATE users
+        SET password_hash = ?, full_name = ?, phone = ?, account_status = 'ACTIVE', updated_at = ?
+        WHERE id = ?
+      `).run(passwordHash, cleanFullName, String(phone).trim(), now, userId);
+
+      db.prepare(`
+        UPDATE candidate_profiles
+        SET full_name = ?, nid_number = ?, nid_encrypted = ?, nid_hmac = ?, nid_masked = ?,
+            date_of_birth = ?, phone = ?, division = ?, district = ?, updated_at = ?
+        WHERE user_id = ?
       `).run(
-        profileId,
-        userId,
         cleanFullName,
         nidMasked,
         nidEncrypted,
@@ -154,27 +131,103 @@ router.post('/register', authLimiter, (req, res) => {
         String(phone || '+8801700000000').trim(),
         matchedDistrict.division,
         matchedDistrict.name,
-        `${matchedDistrict.name}, Bangladesh`,
-        'Job Seeker',
-        'IT & Software',
+        now,
+        userId
+      );
+
+      profile = hydrateOwnerProfile(
+        db.prepare('SELECT * FROM candidate_profiles WHERE user_id = ?').get(userId)
+      );
+
+      appendSqliteAuditLog(db, {
+        actorId: userId,
+        actorRole: 'candidate',
+        actorName: cleanFullName,
+        actionType: 'INVITED_ACCOUNT_CLAIMED',
+        targetType: 'user',
+        targetId: userId,
+        reason: `Candidate claimed recruiter-invited account (${normalizedEmail})`,
+        createdAt: now,
+      });
+    } else {
+      const planTier = cleanRole === 'candidate' ? 'FREE_CANDIDATE' : 'PAY_PER_CHECK';
+      const verificationQuota = cleanRole === 'candidate' ? 999 : 25;
+      const apiKeyPreview =
+        cleanRole === 'recruiter' ? `jv_live_${crypto.randomBytes(6).toString('hex')}` : null;
+
+      db.prepare(`
+        INSERT INTO users (
+          id, email, password_hash, full_name, role, account_status, phone,
+          organization_name, organization_type, plan_tier,
+          verification_credits_used, verification_quota, api_key_preview,
+          is_test_data, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)
+      `).run(
+        userId,
+        normalizedEmail,
+        passwordHash,
+        cleanFullName,
+        cleanRole,
+        String(phone).trim(),
+        cleanRole === 'recruiter'
+          ? String(organizationName || `${cleanFullName} Organization`).trim()
+          : null,
+        cleanRole === 'recruiter' ? String(organizationType || 'Company').trim() : null,
+        planTier,
+        verificationQuota,
+        apiKeyPreview,
         now,
         now
       );
-      profile = hydrateOwnerProfile(
-        db.prepare('SELECT * FROM candidate_profiles WHERE id = ?').get(profileId)
-      );
-    }
 
-    appendSqliteAuditLog(db, {
-      actorId: userId,
-      actorRole: cleanRole,
-      actorName: cleanFullName,
-      actionType: 'AUTH_REGISTERED',
-      targetType: 'user',
-      targetId: userId,
-      reason: `Registered new ${cleanRole} account (${normalizedEmail})`,
-      createdAt: now,
-    });
+      if (cleanRole === 'candidate') {
+        const matchedDistrict = findDistrict(district) || findDistrict('Dhaka');
+        const profileId = crypto.randomUUID();
+        const defaultDob = dateOfBirth || '1998-05-14';
+        const nidEncrypted = encryptPii(cleanNid);
+        const nidHmac = computeNidBlindIndex(cleanNid);
+        const nidMasked = maskNid(cleanNid);
+
+        db.prepare(`
+          INSERT INTO candidate_profiles (
+            id, user_id, full_name, nid_number, nid_encrypted, nid_hmac, nid_masked,
+            date_of_birth, phone, division, district, address, headline, target_sector,
+            is_test_data, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        `).run(
+          profileId,
+          userId,
+          cleanFullName,
+          nidMasked,
+          nidEncrypted,
+          nidHmac,
+          nidMasked,
+          defaultDob,
+          String(phone || '+8801700000000').trim(),
+          matchedDistrict.division,
+          matchedDistrict.name,
+          `${matchedDistrict.name}, Bangladesh`,
+          'Job Seeker',
+          'IT & Software',
+          now,
+          now
+        );
+        profile = hydrateOwnerProfile(
+          db.prepare('SELECT * FROM candidate_profiles WHERE id = ?').get(profileId)
+        );
+      }
+
+      appendSqliteAuditLog(db, {
+        actorId: userId,
+        actorRole: cleanRole,
+        actorName: cleanFullName,
+        actionType: 'AUTH_REGISTERED',
+        targetType: 'user',
+        targetId: userId,
+        reason: `Registered new ${cleanRole} account (${normalizedEmail})`,
+        createdAt: now,
+      });
+    }
 
     db.exec('COMMIT');
   } catch (err) {
@@ -203,6 +256,12 @@ router.post('/login', authLimiter, (req, res) => {
   const user = db
     .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)')
     .get(normalizedEmail);
+
+  if (user && user.account_status === 'PENDING_CLAIM') {
+    return res.status(403).json({
+      error: 'This invited account has not been activated yet. Please register with this email to claim it.',
+    });
+  }
 
   if (!user || !user.password_hash || !bcrypt.compareSync(String(password), user.password_hash)) {
     appendSqliteAuditLog(db, {

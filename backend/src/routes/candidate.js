@@ -1,5 +1,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
+const path = require('node:path');
+const env = require('../config/env');
 const { getDb } = require('../db/database');
 const { findDistrict } = require('../data/bangladeshDistricts');
 const { encryptPii, decryptPii, computeNidBlindIndex, maskNid } = require('../config/crypto');
@@ -374,7 +376,10 @@ router.delete('/verifications/:id/documents/:docId', async (req, res, next) => {
 
     db.prepare('DELETE FROM documents WHERE id = ?').run(doc.id);
     if (doc.stored_filename && !doc.stored_filename.startsWith('samples/')) {
-      storage.remove(doc.storage_path);
+      const resolvedPath = path.isAbsolute(doc.stored_filename)
+        ? doc.stored_filename
+        : path.resolve(env.uploadDir, doc.stored_filename);
+      storage.remove(resolvedPath);
     }
 
     const now = new Date().toISOString();

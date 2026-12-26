@@ -1,22 +1,22 @@
 # JobVerify AI (CSE3292 Project)
 
 > **Coverage:** All **64 Districts** across **8 Divisions** of Bangladesh  
-> **Tech Stack:** React + Tailwind CSS (Vite) • Node.js + Express • SQLite (`node:sqlite`) • AES-256-GCM PII Encryption • SHA-256 & QR Code • Native PDF 1.4 Report Generator
+> **Tech Stack:** React + Tailwind CSS (Vite) • Node.js (`>=22.13.0`) + Express • SQLite (`node:sqlite`) • AES-256-GCM PII Encryption • SHA-256 & QR Code • Native PDF 1.4 Report Generator
 
-**JobVerify AI** is an evidence-based document and employment verification platform MVP built for university software engineering evaluation (CSE3292). It connects **Candidates**, **Recruiters**, and **Verification Administrators** through role-based dashboards, explicit candidate consent management, advisory OCR & consistency screening, mandatory source-evidence verification, downloadable PDF reports, and public QR/SHA-256 verification.
+**JobVerify AI** is an evidence-based document and employment verification platform built for university software engineering evaluation (CSE3292) and production-ready Node.js deployment. It connects **Candidates**, **Recruiters**, and **Verification Administrators** through role-based dashboards, explicit candidate consent management, advisory OCR & consistency screening, mandatory source-evidence verification, downloadable PDF reports, and public QR/SHA-256 verification.
 
 ---
 
 ## 1. Three Dashboards & Core Features
 
 1. **Candidate Dashboard (`/candidate`)**
-   - Register/login, manage profile & Bangladeshi NID (encrypted at rest via AES-256-GCM + HMAC blind index).
-   - Upload documents (`NID_FRONT`, `NID_BACK`, `SSC_HSC_CERTIFICATE`, `UNIVERSITY_DEGREE`, `EXPERIENCE_LETTER`, `OTHER`) with magic-byte validation and authenticated private streaming (`/api/documents/:docId/content`).
+   - Register/login (or claim a recruiter-invited account), manage profile & Bangladeshi NID (encrypted at rest via `AES-256-GCM` + `HMAC-SHA256` blind index).
+   - Upload documents (`NID_FRONT`, `NID_BACK`, `SSC_HSC_CERTIFICATE`, `UNIVERSITY_DEGREE`, `EXPERIENCE_LETTER`, `OTHER`) with MIME/magic-byte validation (`PDF`, `PNG`, `JPG`, `WEBP`) and authenticated private streaming (`/api/documents/:docId/content`).
    - Grant or revoke **Recruiter Access Consent** per request (`Consent` tab).
-   - Track live status via Server-Sent Events (SSE), view OCR & advisory consistency results, and download **PDF verification reports**.
+   - Track live status via Server-Sent Events (SSE with short-lived scoped stream tokens), view OCR & advisory consistency results, and download **PDF verification reports**.
 
 2. **Recruiter Dashboard (`/recruiter`)**
-   - Initiate verification requests for existing or invited candidates (enforces plan quota and triggers explicit candidate consent).
+   - Initiate verification requests for existing or invited candidates (enforces plan quota and creates `PENDING` consent).
    - View **only** organization-requested or consented cases, filter by status, risk level, or all 64 districts.
    - Submit **Manual Review Checklists** and institutional/HR **Source Evidence** (`SUBMITTED` for Admin verification).
 
@@ -27,7 +27,7 @@
 
 4. **Public QR / Token Validation (`/verify` and `/verify/:token`)**
    - Validate any `JV-BD-YYYY-XXXXXX` token or 64-character SHA-256 payload hash without logging in.
-   - Recomputes payload SHA-256 on the server, shows verified source evidence citations (with masked NID), downloads public PDF/JSON reports, and checks original files via SHA-256 comparison (`check-file`).
+   - Recomputes payload SHA-256 on the server, distinguishes `VERIFIED` vs. `REVOKED_OR_FLAGGED` vs. `TAMPERED_HASH_MISMATCH`, masks NID digits, downloads public PDF/JSON reports, and verifies original files via `check-file`.
 
 ---
 
@@ -35,7 +35,7 @@
 
 - **Layer 1 — AI / OCR Screening (Advisory Only):** Binary metadata inspection, 11 editing-tool signatures, PDF date checks, duplicate SHA-256 detection, and 8-point consistency scoring generate a `0–100` advisory risk score. AI screening **never** classifies a document as authentic alone.
 - **Layer 2 — Manual Review Checklist:** Recruiters and Admins record structured verification observations and decisions.
-- **Layer 3 — Mandatory Source Evidence Gate:** Transitioning any case to `VERIFIED` enforces a hard backend gate (`422 SOURCE_EVIDENCE_REQUIRED`) requiring at least one `VERIFIED_BY_SOURCE` institutional/employer/notary evidence record (and live non-test cases cannot use sandbox test evidence).
+- **Layer 3 — Mandatory Source Evidence Gate:** Transitioning any case to `VERIFIED` is restricted to Administrators (`403` for recruiters) and enforces a hard backend gate (`422 SOURCE_EVIDENCE_REQUIRED`) requiring at least one `VERIFIED_BY_SOURCE` institutional/employer/notary evidence record (live non-test cases cannot use sandbox test evidence).
 
 ```text
 [PENDING] ──▶ [UNDER_REVIEW] ──▶ [VERIFIED] (Admin + Verified Source Evidence + SHA-256 + QR)
@@ -49,47 +49,110 @@
 
 ---
 
-## 3. OCR & PDF Generation Notes
-
-- **OCR (`backend/src/services/ocrService.js`):** Extracts embedded PDF streams (`Tj`/`TJ` + `FlateDecode`), PNG `tEXt`/`iTXt` chunks, and EXIF/XMP metadata locally. Supports optional `tesseract.js` / local `tesseract` CLI / Gemini Vision / OpenAI Vision when installed or configured; unreadable images without extracted text honestly report low OCR confidence for manual review rather than fabricating profile fields.
-- **PDF Reports (`backend/src/services/pdfReportService.js`):** Generates binary `%PDF-1.4` verification reports directly on the backend with embedded QR PNG images (via `pngjs` + `zlib`), masked NID, AI advisory disclaimer, verified source evidence citations, SHA-256 checksum, and a `SYNTHETIC DEMONSTRATION DATA` banner on test cases.
-
----
-
-## 4. Installation & Running Locally
+## 3. Fresh-PC Installation (Windows / Linux / macOS)
 
 ### Prerequisites
-- **Node.js >= 22.13** (uses built-in `node:sqlite` and `node:test`)
+- **Node.js `>= 22.13.0`** (uses built-in `node:sqlite` and `node:test`; see [`.nvmrc`](.nvmrc))
+- **Git**
 
-### 1. Install Dependencies
-*(If packages are not already installed in `backend/node_modules` and `frontend/node_modules`)*
+### Setup Commands After Cloning
 ```bash
-npm run install:all
+git clone <your-repo-url>
+cd Job-verify-ai-CSE3292
+git checkout dev-jobverify-ai-upgrade
+
+# Copy environment template
+cp .env.example .env
+
+# Install locked dependencies and build production frontend bundle
+npm run setup
 ```
+*(If `npm ci` cannot reach the npm registry behind an offline/corporate proxy, install from cache or use `npm run install:all`.)*
 
-### 2. Seed Synthetic Demo Data
-*(Note: Starting the server also auto-seeds demo records if absent while preserving custom users)*
+### Local Development Mode (With Synthetic Demo Data)
 ```bash
+# Seed demo records safely (never overwrites existing custom user accounts)
 npm run seed
-```
 
-### 3. Run Application (Backend `:5000` + Frontend `:5173`)
-```bash
+# Start Backend API (:5000) + Frontend Vite Dev Server (:5173)
 npm run dev
 ```
 Open [http://localhost:5173](http://localhost:5173).
 
-### 4. Run Tests & Production Build
+### Verification & Test Commands
 ```bash
+# Run backend integration + red-team security suites
 npm test
+
+# Build frontend production bundle into frontend/dist
 npm run build
 ```
 
 ---
 
-## 5. Synthetic Demonstration Accounts (Test Data Only)
+## 4. Backup & Restore Procedures
 
-> All seeded demo accounts and sample files are tagged `is_test_data = 1` and labeled as synthetic demo data. Password for all demo accounts: **`Demo@1234`**
+All uploaded filenames are stored relative to `UPLOAD_DIR` so SQLite databases and uploaded documents remain portable across directories and operating systems.
+
+```bash
+# Create a WAL-checkpointed SQLite snapshot + uploads copy + SHA-256 manifest
+npm run backup
+# Optional custom path: node scripts/backup.js --out /path/to/snapshot
+
+# Restore database and uploads after verifying manifest SHA-256
+npm run restore -- --from ./backend/backups/backup-<timestamp>
+```
+
+---
+
+## 5. Production Startup & Deployment Instructions
+
+In production (`NODE_ENV=production`), `backend/src/server.js` serves both the API and the compiled React SPA (`frontend/dist`), enforces strict security secrets, disables synthetic demo accounts/samples (`ENABLE_DEMO_ACCOUNTS=false`), enables CSP/CORS allowlisting, and supports bootstrapping an initial Administrator account.
+
+### Required Production Environment Variables
+```env
+NODE_ENV=production
+PORT=5000
+APP_BASE_URL=https://your-domain.example.com
+CORS_ORIGINS=https://your-domain.example.com
+ENABLE_DEMO_ACCOUNTS=false
+
+# Set unique >=24-character random secrets
+JWT_SECRET=<random-hex-secret-at-least-24-chars>
+PII_ENCRYPTION_KEY=<random-aes-key-at-least-24-chars>
+PII_HMAC_KEY=<random-hmac-key-at-least-24-chars>
+
+# First-boot Admin creation (only runs if no admin user exists in DB)
+ADMIN_BOOTSTRAP_EMAIL=admin@your-organization.com
+ADMIN_BOOTSTRAP_PASSWORD=<strong-password-at-least-10-chars>
+ADMIN_BOOTSTRAP_NAME=Platform Administrator
+
+# Persistent storage mount paths (e.g. /var/data on Render/Railway/Fly/VPS)
+DB_PATH=/var/data/job_verify_ai.db
+UPLOAD_DIR=/var/data/uploads
+BACKUP_DIR=/var/data/backups
+OCR_PROVIDER=auto
+```
+
+### Production Startup Commands
+```bash
+npm run ci:all
+npm run build
+NODE_ENV=production npm start
+```
+Health check endpoint: `GET /api/health` (returns HTTP `200` JSON with environment and service status).
+
+### Hosting Notes (Node.js Host with Persistent Volume)
+1. Provision a persistent disk/volume (e.g., `/var/data`) on your Node.js host (Render, Railway, Fly.io, or Ubuntu VPS + PM2/systemd + Nginx TLS).
+2. Point `DB_PATH`, `UPLOAD_DIR`, and `BACKUP_DIR` to paths inside the persistent mount so data survives deployments and restarts.
+3. Set `APP_BASE_URL` to your HTTPS public domain so generated QR codes link to `https://your-domain.example.com/verify/<token>`.
+4. Schedule periodic `npm run backup` snapshots to off-host storage.
+
+---
+
+## 6. Synthetic Demonstration Accounts (Development/Demo Only)
+
+> Seeded only when `ENABLE_DEMO_ACCOUNTS=true` (non-production). Password for all demo accounts: **`Demo@1234`**
 
 - **Admin (Platform Governance):** `admin@demo.jobverify.bd`
 - **Recruiter (Sonali Tech & RMG Holdings):** `hr@sonalitech.demo.jobverify.bd`
@@ -104,20 +167,9 @@ npm run build
 - **Candidate (Pending — Bogura):** `rafiqul.bogura@demo.jobverify.bd`
 - **Candidate (Rejected — Khulna):** `kamrul.khulna@demo.jobverify.bd`
 
----
-
-## 6. Presentation Demo Walkthrough (5 Minutes)
-
-1. **Candidate Registration & Profile (`/auth?mode=register&role=candidate`):** Register a new synthetic candidate, save education/NID details in **My Profile**, and observe encrypted NID masking.
-2. **Recruiter Request & Consent Gate (`/recruiter`):** Sign in as `hr@sonalitech.demo.jobverify.bd`, click **Request Verification** for the candidate's email, and show that documents remain locked (`Consent: PENDING`).
-3. **Consent Grant, Document Upload & OCR (`/candidate`):** Sign back in as the candidate, open the **Consent** tab and click **Grant Access**, then upload a clean or tampered sample file (`samples/clean_university_certificate_demo.pdf` or `samples/tampered_photoshop_experience.pdf`) to demonstrate OCR extraction and advisory 0–100 risk scoring.
-4. **Recruiter Review & Source Evidence (`/cases/:id`):** As the recruiter, submit the **Manual Review Checklist** and attach **Source Evidence** (e.g., `REGISTRAR_ATTESTATION` reference), showing that recruiters cannot bypass Admin approval (`403`).
-5. **Admin Adjudication, PDF & QR Check (`/admin` -> `/verify/:token`):** Sign in as `admin@demo.jobverify.bd`, inspect **Audit Logs** (intact hash chain) and **Source & Integration Status** (zero fabricated government APIs), verify the source evidence (`VERIFIED_BY_SOURCE`), click **Approve & Verify**, download the binary **PDF Report**, and validate the generated token/QR code on `/verify`.
-
----
-
-## 7. Security & Repository Hygiene
-
-- Sensitive secrets (`.env`, `backend/.env`), SQLite databases (`backend/data/*.db*`), and user-uploaded PII files (`backend/uploads/*` except `samples/`) are excluded via [`.gitignore`](.gitignore).
-- Candidate NID numbers are encrypted at rest (`AES-256-GCM`), indexed via `HMAC-SHA256`, masked in non-owner views, and streamed from `/api/documents/:docId/content` only after ownership, consent, or Admin checks.
-
+### 5-Minute Presentation Demo Walkthrough
+1. **Candidate Registration (`/auth?mode=register&role=candidate`):** Register a new synthetic candidate, update education/NID in **My Profile**, and confirm NID masking.
+2. **Recruiter Request (`/recruiter`):** Login as `hr@sonalitech.demo.jobverify.bd`, request verification for the candidate's email, and show `Consent: PENDING` lock.
+3. **Consent Grant, Document Upload & OCR (`/candidate`):** Login as candidate, grant consent in **Consent**, and upload `samples/clean_university_certificate_demo.pdf` or `samples/tampered_photoshop_experience.pdf`.
+4. **Recruiter Review & Source Evidence (`/cases/:id`):** Submit **Manual Review Checklist** + **Source Evidence** (`REGISTRAR_ATTESTATION`).
+5. **Admin Approval, PDF & QR Check (`/admin` → `/verify/:token`):** Login as `admin@demo.jobverify.bd`, inspect **Audit Logs** & **Source & Integration Status**, click **Verify Source**, click **Approve & Verify**, download the binary **PDF Report**, and validate the QR token on `/verify`.

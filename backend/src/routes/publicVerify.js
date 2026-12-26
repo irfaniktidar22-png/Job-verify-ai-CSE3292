@@ -27,7 +27,7 @@ const memoryUpload = multer({
 
 function lookupVerification(db, tokenOrHash) {
   const input = String(tokenOrHash || '').trim();
-  if (!input) return null;
+  if (!input || input.length > 128) return null;
   return db
     .prepare(
       `SELECT * FROM verifications
@@ -225,6 +225,9 @@ router.post('/verify/:tokenOrHash/check-file', memoryUpload.single('document'), 
 });
 
 router.get('/samples', (_req, res) => {
+  if (!env.enableDemoAccounts) {
+    return res.status(404).json({ error: 'Sample test files are disabled in production mode.' });
+  }
   const samplesDir = path.resolve(__dirname, '../../../samples');
   if (!fs.existsSync(samplesDir)) {
     return res.json({ isSyntheticDemoData: true, samples: [] });

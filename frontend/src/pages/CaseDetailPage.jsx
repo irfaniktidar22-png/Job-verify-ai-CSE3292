@@ -16,7 +16,12 @@ import {
   ClipboardCheck,
   FileCheck2,
 } from 'lucide-react';
-import { apiRequest, downloadAuthenticatedFile, getDashboardPath, getStoredToken } from '../api/client';
+import {
+  apiRequest,
+  createVerificationStream,
+  downloadAuthenticatedFile,
+  getDashboardPath,
+} from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -79,25 +84,23 @@ export default function CaseDetailPage() {
   }, [loadCase]);
 
   useEffect(() => {
-    const token = getStoredToken();
-    if (!id || !token || typeof EventSource === 'undefined') return undefined;
-    const es = new EventSource(`/api/verifications/${id}/events?token=${encodeURIComponent(token)}`);
-    es.onmessage = (evt) => {
-      try {
-        const parsed = JSON.parse(evt.data);
-        if (parsed.eventType === 'CONNECTED') {
-          setLiveConnected(true);
-        } else {
-          loadCase();
-        }
-      } catch {
-        // Ignore heartbeat
-      }
-    };
-    es.onerror = () => setLiveConnected(false);
+    if (!id) return undefined;
+    let teardown = () => {};
+    let cancelled = false;
+
+    createVerificationStream(id, {
+      onConnectionChange: (connected) => {
+        if (!cancelled) setLiveConnected(connected);
+      },
+      onEvent: () => loadCase(),
+    }).then((fn) => {
+      if (cancelled) fn();
+      else teardown = fn;
+    });
+
     return () => {
-      setLiveConnected(false);
-      es.close();
+      cancelled = true;
+      teardown();
     };
   }, [id, loadCase]);
 

@@ -87,7 +87,7 @@ export default function DocumentUploadCard({ verificationId, onUploaded }) {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt"
+              accept=".jpg,.jpeg,.png,.webp,.pdf"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
               className="w-full rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-blue-600 file:px-3 file:py-1 file:text-xs file:font-medium file:text-white hover:file:bg-blue-700"
             />

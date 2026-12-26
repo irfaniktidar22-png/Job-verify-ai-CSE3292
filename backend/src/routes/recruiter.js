@@ -164,8 +164,12 @@ router.get('/dashboard', (req, res) => {
       ...row,
       isTestData: Boolean(row.is_test_data),
       hasConsent,
+      candidate_email: hasConsent ? row.candidate_email : 'Protected (Consent Required)',
       nid_masked: hasConsent ? row.nid_masked || maskNid(row.nid_number) : 'Consent Required',
       nid_number: undefined,
+      risk_score: hasConsent ? row.risk_score : null,
+      risk_level: hasConsent ? row.risk_level : null,
+      document_count: hasConsent ? row.document_count : 0,
       highest_education: hasConsent ? row.highest_education : null,
       institution_name: hasConsent ? row.institution_name : null,
     };
@@ -277,7 +281,7 @@ router.post('/requests', (req, res) => {
         id, email, password_hash, full_name, role, account_status, phone,
         plan_tier, verification_credits_used, verification_quota,
         is_test_data, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'candidate', 'ACTIVE', ?, 'FREE_CANDIDATE', 0, 999, 0, ?, ?)
+      ) VALUES (?, ?, ?, ?, 'candidate', 'PENDING_CLAIM', ?, 'FREE_CANDIDATE', 0, 999, 0, ?, ?)
     `).run(
       newUserId,
       String(candidateEmail).trim().toLowerCase(),

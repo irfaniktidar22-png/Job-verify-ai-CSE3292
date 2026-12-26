@@ -31,9 +31,15 @@ function initSchema(db) {
     PRAGMA busy_timeout = 5000;
   `);
 
-  // Non-destructive migration for existing v1 users table lacking 'admin' role
+  // Non-destructive migration for existing v1/v2 users table to include 'admin' and 'PENDING_CLAIM'
   const existingUsersSql = getTableSql(db, 'users');
-  if (existingUsersSql && !existingUsersSql.includes("'admin'")) {
+  if (existingUsersSql && (!existingUsersSql.includes("'admin'") || !existingUsersSql.includes("'PENDING_CLAIM'"))) {
+    const hasAccountStatus = tableHasColumn(db, 'users', 'account_status');
+    const hasIsTestData = tableHasColumn(db, 'users', 'is_test_data');
+    const statusExpr = hasAccountStatus ? 'account_status' : "'ACTIVE'";
+    const testDataExpr = hasIsTestData
+      ? 'is_test_data'
+      : "CASE WHEN LOWER(email) LIKE '%@%demo.jobverify.bd' THEN 1 ELSE 0 END";
     db.exec(`
       BEGIN;
       CREATE TABLE users_v2 (
@@ -42,7 +48,7 @@ function initSchema(db) {
         password_hash TEXT NOT NULL,
         full_name TEXT NOT NULL,
         role TEXT NOT NULL CHECK(role IN ('candidate', 'recruiter', 'admin')),
-        account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(account_status IN ('ACTIVE', 'SUSPENDED')),
+        account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(account_status IN ('ACTIVE', 'SUSPENDED', 'PENDING_CLAIM')),
         phone TEXT,
         organization_name TEXT,
         organization_type TEXT,
@@ -61,10 +67,10 @@ function initSchema(db) {
         is_test_data, created_at, updated_at
       )
       SELECT
-        id, email, password_hash, full_name, role, 'ACTIVE', phone,
+        id, email, password_hash, full_name, role, ${statusExpr}, phone,
         organization_name, organization_type, plan_tier,
         verification_credits_used, verification_quota, api_key_preview,
-        CASE WHEN LOWER(email) LIKE '%@%demo.jobverify.bd' THEN 1 ELSE 0 END,
+        ${testDataExpr},
         created_at, updated_at
       FROM users;
       DROP TABLE users;
@@ -122,7 +128,7 @@ function initSchema(db) {
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('candidate', 'recruiter', 'admin')),
-      account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(account_status IN ('ACTIVE', 'SUSPENDED')),
+      account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(account_status IN ('ACTIVE', 'SUSPENDED', 'PENDING_CLAIM')),
       phone TEXT,
       organization_name TEXT,
       organization_type TEXT,
