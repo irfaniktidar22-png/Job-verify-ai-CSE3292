@@ -56,27 +56,27 @@
 - **Git**
 
 ### Setup Commands After Cloning
-```bash
-git clone <your-repo-url>
+
+#### Windows (PowerShell)
+```powershell
+git clone -b dev-jobverify-ai-upgrade https://github.com/irfaniktidar22-png/Job-verify-ai-CSE3292.git
 cd Job-verify-ai-CSE3292
-git checkout dev-jobverify-ai-upgrade
-
-# Copy environment template
-cp .env.example .env
-
-# Install locked dependencies and build production frontend bundle
+Copy-Item .env.example .env
 npm run setup
-```
-*(If `npm ci` cannot reach the npm registry behind an offline/corporate proxy, install from cache or use `npm run install:all`.)*
-
-### Local Development Mode (With Synthetic Demo Data)
-```bash
-# Seed demo records safely (never overwrites existing custom user accounts)
 npm run seed
-
-# Start Backend API (:5000) + Frontend Vite Dev Server (:5173)
 npm run dev
 ```
+
+#### macOS / Linux (Bash)
+```bash
+git clone -b dev-jobverify-ai-upgrade https://github.com/irfaniktidar22-png/Job-verify-ai-CSE3292.git
+cd Job-verify-ai-CSE3292
+cp .env.example .env
+npm run setup
+npm run seed
+npm run dev
+```
+*(If `npm ci` cannot reach the npm registry behind an offline/corporate proxy, install from cache with `npm --prefix backend ci --offline && npm --prefix frontend ci --offline --include=dev && npm run build`, or use `npm run install:all`. In local development, `npm run seed` never overwrites existing custom user accounts.)*
 Open [http://localhost:5173](http://localhost:5173).
 
 ### Verification & Test Commands
@@ -135,17 +135,26 @@ OCR_PROVIDER=auto
 ```
 
 ### Production Startup Commands
+
+#### Linux / macOS
 ```bash
 npm run ci:all
 npm run build
 NODE_ENV=production npm start
 ```
+
+#### Windows PowerShell
+```powershell
+npm run setup
+$env:NODE_ENV="production"
+npm start
+```
 Health check endpoint: `GET /api/health` (returns HTTP `200` JSON with environment and service status).
 
 ### Hosting Notes (Node.js Host with Persistent Volume)
-1. Provision a persistent disk/volume (e.g., `/var/data`) on your Node.js host (Render, Railway, Fly.io, or Ubuntu VPS + PM2/systemd + Nginx TLS).
+1. Provision a persistent disk/volume (e.g., `/var/data`) on your Node.js host — preconfigured deployment files [`render.yaml`](render.yaml) (Render Blueprint with persistent disk & auto-generated secrets) and [`Procfile`](Procfile) (`web: npm start`) are included in the repository root.
 2. Point `DB_PATH`, `UPLOAD_DIR`, and `BACKUP_DIR` to paths inside the persistent mount so data survives deployments and restarts.
-3. Set `APP_BASE_URL` to your HTTPS public domain so generated QR codes link to `https://your-domain.example.com/verify/<token>`.
+3. Set `APP_BASE_URL` to your HTTPS public domain (on Render, `RENDER_EXTERNAL_URL` is automatically used if `APP_BASE_URL` is omitted) so generated QR codes link to `https://your-domain.example.com/verify/<token>`.
 4. Schedule periodic `npm run backup` snapshots to off-host storage.
 
 ---

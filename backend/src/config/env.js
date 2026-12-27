@@ -13,7 +13,11 @@ function resolvePath(targetPath, fallbackRelative) {
 
 const port = Number(process.env.PORT || 5000);
 const nodeEnv = process.env.NODE_ENV || 'development';
-const rawBaseUrl = process.env.APP_BASE_URL || process.env.PUBLIC_BASE_URL || '';
+const rawBaseUrl =
+  process.env.APP_BASE_URL ||
+  process.env.PUBLIC_BASE_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  '';
 const appBaseUrl = (
   rawBaseUrl || (nodeEnv === 'production' ? `http://localhost:${port}` : 'http://localhost:5173')
 ).replace(/\/$/, '');
