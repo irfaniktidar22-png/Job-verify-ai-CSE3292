@@ -1,3 +1,17 @@
+const { decryptPii } = require('../config/crypto');
+
+function resolvePlainNid(profile) {
+  if (!profile) return '';
+  if (profile.nid_encrypted) {
+    try {
+      return decryptPii(profile.nid_encrypted);
+    } catch {
+      // Fallback to raw field if unencrypted legacy row
+    }
+  }
+  return String(profile.nid_number || '');
+}
+
 function normalizeName(name) {
   return String(name || '')
     .toLowerCase()
@@ -99,7 +113,8 @@ function analyzeVerificationFraud(db, { verification, profile, documents }) {
   };
 
   // 1. Validate Profile NID format & 17-digit birth year prefix rule
-  const profileNidCheck = validateBangladeshiNid(profile.nid_number);
+  const plainProfileNid = resolvePlainNid(profile);
+  const profileNidCheck = validateBangladeshiNid(plainProfileNid);
   const profileBirthYear = parseYear(profile.date_of_birth);
   if (profileNidCheck.validFormat) {
     if (profileNidCheck.digits.length === 17 && profileBirthYear) {
@@ -128,7 +143,7 @@ function analyzeVerificationFraud(db, { verification, profile, documents }) {
       description: profileNidCheck.reason,
       fieldAffected: 'nid_number',
       expectedValue: '10, 13, or 17 numeric digits',
-      detectedValue: profile.nid_number,
+      detectedValue: plainProfileNid,
     });
   }
 
@@ -261,7 +276,7 @@ function analyzeVerificationFraud(db, { verification, profile, documents }) {
     // 3d. Cross-Document NID Check
     if (extracted.nidNumber) {
       const cleanDocNid = String(extracted.nidNumber).replace(/\D/g, '');
-      const cleanProfileNid = String(profile.nid_number).replace(/\D/g, '');
+      const cleanProfileNid = String(plainProfileNid).replace(/\D/g, '');
       if (cleanDocNid && cleanProfileNid && cleanDocNid !== cleanProfileNid) {
         addFinding({
           code: 'CROSS_DOC_NID_MISMATCH',
@@ -454,12 +469,13 @@ function analyzeVerificationFraud(db, { verification, profile, documents }) {
   const riskLevel = finalScore >= 55 ? 'HIGH' : finalScore >= 25 ? 'MEDIUM' : 'LOW';
   const recommendation =
     riskLevel === 'HIGH'
-      ? 'FLAG_TAMPER_SUSPECTED'
+      ? 'HIGH_RISK_TAMPER_SUSPECTED'
       : riskLevel === 'MEDIUM'
         ? 'MANUAL_REVIEW_REQUIRED'
-        : 'APPROVE_ELIGIBLE';
+        : 'LOW_RISK_READY_FOR_EVIDENCE_REVIEW';
 
   return {
+    advisoryOnly: true,
     riskScore: finalScore,
     riskLevel,
     recommendation,

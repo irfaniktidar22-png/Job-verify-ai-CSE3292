@@ -7,6 +7,7 @@ import {
   Search,
   Printer,
   Download,
+  FileDown,
   FileCheck2,
   Lock,
   Copy,
@@ -15,7 +16,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, resolveApiUrl } from '../api/client';
 import { formatDocType } from '../utils/docTypes';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 
@@ -28,7 +29,6 @@ export default function PublicVerifyPage() {
   const [loading, setLoading] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
 
-  // File tamper check state
   const [checkFile, setCheckFile] = useState(null);
   const [checkingFile, setCheckingFile] = useState(false);
   const [fileCheckResult, setFileCheckResult] = useState(null);
@@ -78,12 +78,29 @@ export default function PublicVerifyPage() {
   const handleDownloadJsonReport = async () => {
     const lookup = result?.verificationToken || query.trim();
     if (!lookup) return;
-    const res = await fetch(`/api/public/verify/${encodeURIComponent(lookup)}/report?download=1`);
+    const res = await fetch(
+      resolveApiUrl(`/api/public/verify/${encodeURIComponent(lookup)}/report?download=1`)
+    );
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `job-verify-public-${lookup.slice(0, 20)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadPdfReport = async () => {
+    const lookup = result?.verificationToken || query.trim();
+    if (!lookup) return;
+    const res = await fetch(
+      resolveApiUrl(`/api/public/verify/${encodeURIComponent(lookup)}/report.pdf`)
+    );
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `job-verify-public-${lookup.slice(0, 20)}.pdf`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -118,7 +135,6 @@ export default function PublicVerifyPage() {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-      {/* Search Card */}
       <div className="no-print rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex items-center gap-2.5">
           <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
@@ -153,7 +169,7 @@ export default function PublicVerifyPage() {
         </form>
 
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium text-gray-500">Sample Tokens:</span>
+          <span className="font-medium text-gray-500">Synthetic Demo Tokens:</span>
           {[
             'JV-BD-2026-104821',
             'JV-BD-2026-209314',
@@ -184,7 +200,12 @@ export default function PublicVerifyPage() {
 
       {result && (
         <div className="print-container mt-5 space-y-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-          {/* Status Banner */}
+          {result.isTestData && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
+              SYNTHETIC DEMONSTRATION RECORD — TEST FIXTURE ONLY (NOT FOR LIVE HIRING)
+            </div>
+          )}
+
           <div
             className={`flex flex-wrap items-center justify-between gap-4 rounded-lg border p-4 ${
               result.verified
@@ -200,7 +221,13 @@ export default function PublicVerifyPage() {
               )}
               <div>
                 <p className="text-base font-bold">
-                  {result.verified ? 'Document Verified' : 'Not Verified'}
+                  {result.verified
+                    ? 'Document Verified (Source Evidence Confirmed)'
+                    : result.cryptographicProof?.tamperStatus === 'TAMPERED_HASH_MISMATCH'
+                      ? 'Tampering Detected (SHA-256 Hash Mismatch)'
+                      : result.cryptographicProof?.tamperStatus?.startsWith('REVOKED_OR_')
+                        ? `Verification Revoked or Flagged (${result.status})`
+                        : 'Not Verified'}
                 </p>
                 <p className="font-mono text-xs">
                   Token: {result.verificationToken || '—'} • Hash Match:{' '}
@@ -213,24 +240,31 @@ export default function PublicVerifyPage() {
               <StatusBadge status={result.status} />
               <button
                 type="button"
+                onClick={handleDownloadPdfReport}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Download PDF
+              </button>
+              <button
+                type="button"
                 onClick={handleDownloadJsonReport}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download Report
+                JSON
               </button>
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Print / Save PDF
+                Print
               </button>
             </div>
           </div>
 
-          {/* Candidate Summary + QR */}
           <div className="grid gap-5 sm:grid-cols-3">
             <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 text-xs sm:col-span-2">
               <div>
@@ -252,14 +286,9 @@ export default function PublicVerifyPage() {
                 </p>
               </div>
               <div>
-                <span className="text-gray-500">Fake &amp; Edit Check Score</span>
+                <span className="text-gray-500">AI Advisory Risk Score</span>
                 <div className="mt-0.5 flex flex-wrap items-center gap-2">
                   <RiskBadge riskLevel={result.riskLevel} riskScore={result.riskScore} />
-                  {result.riskSummary?.checksPassed !== null && (
-                    <span className="text-[11px] text-gray-600">
-                      ({result.riskSummary.checksPassed}/{result.riskSummary.totalChecks} checks passed)
-                    </span>
-                  )}
                 </div>
               </div>
               <div>
@@ -291,12 +320,23 @@ export default function PublicVerifyPage() {
                 {result.verificationToken}
               </p>
               <p className="text-[11px] text-gray-500">Scan QR to Verify</p>
-              <p className="mt-0.5 text-[11px] text-gray-400">
-                {result.timestamps?.verifiedAt
-                  ? `Verified: ${new Date(result.timestamps.verifiedAt).toLocaleDateString('en-BD')}`
-                  : ''}
-              </p>
             </div>
+          </div>
+
+          {/* Evidence Summary */}
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs">
+            <p className="font-semibold text-emerald-900">
+              Verified Source Evidence ({result.evidenceSummary?.verifiedSourcesCount || 0}) •
+              Manual Reviews Recorded: {result.manualReviewsCount || 0}
+            </p>
+            <p className="mt-1 text-emerald-800">
+              {result.aiScreeningDisclaimer}
+            </p>
+            {(result.evidenceSummary?.sources || []).map((src, i) => (
+              <p key={i} className="mt-1 font-mono text-emerald-900">
+                • {src.sourceName} (Ref: {src.referenceNumber}){src.isSimulated ? ' [Synthetic Demo]' : ''}
+              </p>
+            ))}
           </div>
 
           {/* Security Hash */}
@@ -329,7 +369,6 @@ export default function PublicVerifyPage() {
             </div>
           </div>
 
-          {/* Verified Documents */}
           <div>
             <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gray-700">
               <FileCheck2 className="h-4 w-4 text-blue-600" />
@@ -353,7 +392,6 @@ export default function PublicVerifyPage() {
             </div>
           </div>
 
-          {/* File Tamper Check */}
           <div className="no-print rounded-lg border border-gray-200 bg-gray-50 p-4">
             <h3 className="text-xs font-semibold text-gray-900">
               Verify an Original File (SHA-256 File Check)

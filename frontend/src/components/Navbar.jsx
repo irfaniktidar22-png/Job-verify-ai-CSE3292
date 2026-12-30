@@ -27,6 +27,13 @@ export default function Navbar() {
     }`;
   };
 
+  const roleLabel =
+    user?.role === 'admin'
+      ? 'Platform Admin'
+      : user?.role === 'recruiter'
+        ? user.organization_name || 'Recruiter'
+        : 'Candidate';
+
   return (
     <header className="no-print sticky top-0 z-40 border-b border-gray-200 bg-white">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
@@ -36,8 +43,10 @@ export default function Navbar() {
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <span className="block text-base font-bold text-gray-900">Job Verify AI</span>
-              <span className="hidden text-[11px] text-gray-500 sm:block">CSE Project</span>
+              <span className="block text-base font-bold text-gray-900">JobVerify AI</span>
+              <span className="hidden text-[11px] text-gray-500 sm:block">
+                BD Verification Platform
+              </span>
             </div>
           </Link>
 
@@ -58,6 +67,11 @@ export default function Navbar() {
                 Recruiter Dashboard
               </Link>
             )}
+            {user?.role === 'admin' && (
+              <Link to="/admin" className={linkStyle('/admin')}>
+                Admin Dashboard
+              </Link>
+            )}
           </nav>
         </div>
 
@@ -66,11 +80,7 @@ export default function Navbar() {
             <>
               <div className="text-right">
                 <p className="text-sm font-medium text-gray-900">{user.full_name}</p>
-                <p className="text-xs text-gray-500">
-                  {user.role === 'recruiter'
-                    ? user.organization_name || 'Recruiter'
-                    : 'Candidate'}
-                </p>
+                <p className="text-xs text-gray-500">{roleLabel}</p>
               </div>
               <button
                 type="button"
@@ -134,6 +144,15 @@ export default function Navbar() {
                 className={linkStyle('/recruiter')}
               >
                 Recruiter Dashboard
+              </Link>
+            )}
+            {user?.role === 'admin' && (
+              <Link
+                to="/admin"
+                onClick={() => setMenuOpen(false)}
+                className={linkStyle('/admin')}
+              >
+                Admin Dashboard
               </Link>
             )}
 

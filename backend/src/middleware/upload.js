@@ -12,8 +12,9 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/webp',
   'application/pdf',
-  'text/plain',
 ]);
+
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -21,8 +22,8 @@ const storage = multer.diskStorage({
     cb(null, env.uploadDir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
-    const safeExt = ext.replace(/[^a-z0-9.]/gi, '');
+    const rawExt = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_EXTENSIONS.has(rawExt) ? rawExt : '.bin';
     const uniqueName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${safeExt}`;
     cb(null, uniqueName);
   },
@@ -34,13 +35,14 @@ const uploadMiddleware = multer({
     fileSize: 10 * 1024 * 1024, // 10 MB
   },
   fileFilter: (_req, file, cb) => {
-    if (ALLOWED_MIME_TYPES.has(file.mimetype)) {
+    const rawExt = path.extname(file.originalname || '').toLowerCase();
+    if (ALLOWED_MIME_TYPES.has(file.mimetype) && (!rawExt || ALLOWED_EXTENSIONS.has(rawExt))) {
       cb(null, true);
     } else {
       const err = new Error(
         `Unsupported file type (${file.mimetype}). Allowed: JPG, PNG, WEBP, PDF.`
       );
-      err.statusCode = 400;
+      err.statusCode = 415;
       cb(err);
     }
   },
@@ -49,4 +51,5 @@ const uploadMiddleware = multer({
 module.exports = {
   uploadMiddleware,
   ALLOWED_MIME_TYPES,
+  ALLOWED_EXTENSIONS,
 };

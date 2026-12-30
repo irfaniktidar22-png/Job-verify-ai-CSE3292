@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { X, ExternalLink, Download, FileText, Image as ImageIcon } from 'lucide-react';
 import { formatDocType } from '../utils/docTypes';
+import {
+  downloadAuthenticatedFile,
+  fetchAuthenticatedBlobUrl,
+  resolveApiUrl,
+} from '../api/client';
 
 export default function DocumentPreviewModal({ doc, onClose }) {
   const isImage =
@@ -15,15 +20,63 @@ export default function DocumentPreviewModal({ doc, onClose }) {
 
   const [viewMode, setViewMode] = useState(hasReadableLines || !isPdf ? 'content' : 'pdf');
   const [imgError, setImgError] = useState(false);
+  const [blobMediaUrl, setBlobMediaUrl] = useState('');
+  const [mediaError, setMediaError] = useState('');
 
   useEffect(() => {
     setImgError(false);
+    setMediaError('');
     setViewMode(hasReadableLines || !isPdf ? 'content' : 'pdf');
   }, [doc?.id, hasReadableLines, isPdf]);
 
+  useEffect(() => {
+    if (!doc?.url) {
+      setBlobMediaUrl('');
+      return undefined;
+    }
+    let active = true;
+    let createdObjectUrl = '';
+
+    if (!doc.url.startsWith('/api/')) {
+      setBlobMediaUrl(resolveApiUrl(doc.url));
+      return undefined;
+    }
+
+    fetchAuthenticatedBlobUrl(doc.url)
+      .then((objectUrl) => {
+        if (!active) {
+          if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        createdObjectUrl = objectUrl;
+        setBlobMediaUrl(objectUrl);
+      })
+      .catch((err) => {
+        if (active) setMediaError(err.message);
+      });
+
+    return () => {
+      active = false;
+      if (createdObjectUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [doc?.id, doc?.url]);
+
   if (!doc) return null;
 
-  const downloadUrl = doc.url ? `${doc.url}${doc.url.includes('?') ? '&' : '?'}download=1` : '';
+  const handleDownload = async () => {
+    if (!doc.url) return;
+    try {
+      await downloadAuthenticatedFile(
+        `${doc.url}${doc.url.includes('?') ? '&' : '?'}download=1`,
+        doc.original_filename || 'document'
+      );
+    } catch (err) {
+      setMediaError(err.message);
+    }
+  };
+
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -34,7 +87,6 @@ export default function DocumentPreviewModal({ doc, onClose }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
@@ -56,26 +108,26 @@ export default function DocumentPreviewModal({ doc, onClose }) {
           </div>
 
           <div className="flex items-center gap-2">
+            {blobMediaUrl && (
+              <a
+                href={blobMediaUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Open Raw
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
             {doc.url && (
-              <>
-                <a
-                  href={doc.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                >
-                  Open Raw
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-                <a
-                  href={downloadUrl}
-                  download={doc.original_filename}
-                  className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                >
-                  <Download className="h-3 w-3" />
-                  Download
-                </a>
-              </>
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                <Download className="h-3 w-3" />
+                Download
+              </button>
             )}
             <button
               type="button"
@@ -88,7 +140,6 @@ export default function DocumentPreviewModal({ doc, onClose }) {
           </div>
         </div>
 
-        {/* Mode Tabs for PDFs */}
         {isPdf && (
           <div className="flex items-center justify-between border-b border-gray-200 bg-gray-50 px-5 py-2">
             <div className="flex gap-1.5">
@@ -121,27 +172,32 @@ export default function DocumentPreviewModal({ doc, onClose }) {
           </div>
         )}
 
-        {/* Body */}
+        {mediaError && (
+          <div className="border-b border-red-200 bg-red-50 px-5 py-2 text-xs text-red-700">
+            {mediaError}
+          </div>
+        )}
+
         <div className="flex-1 overflow-auto bg-gray-100 p-5">
-          {isImage && !imgError && doc.url ? (
+          {isImage && !imgError && blobMediaUrl ? (
             <div className="flex flex-col items-center justify-center gap-4">
               <img
-                src={doc.url}
+                src={blobMediaUrl}
                 alt={doc.original_filename}
                 onError={() => setImgError(true)}
                 className="max-h-[60vh] max-w-full rounded-lg border border-gray-300 bg-white object-contain shadow-sm"
               />
               {hasReadableLines && (
                 <div className="w-full max-w-xl rounded-lg border border-gray-200 bg-white p-4 text-xs text-gray-700">
-                  <p className="mb-1.5 font-semibold text-gray-900">Document Text</p>
+                  <p className="mb-1.5 font-semibold text-gray-900">OCR Extracted Text</p>
                   <pre className="whitespace-pre-wrap font-sans leading-relaxed">{rawText}</pre>
                 </div>
               )}
             </div>
-          ) : isPdf && viewMode === 'pdf' && doc.url ? (
+          ) : isPdf && viewMode === 'pdf' && blobMediaUrl ? (
             <div className="space-y-3">
               <iframe
-                src={doc.url}
+                src={blobMediaUrl}
                 title={doc.original_filename}
                 className="h-[62vh] w-full rounded-lg border border-gray-300 bg-white"
               />

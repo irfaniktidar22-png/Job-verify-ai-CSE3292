@@ -23,12 +23,7 @@ const EDITING_TOOLS = [
 function detectMagicType(buffer) {
   if (!buffer || buffer.length < 4) return 'unknown';
   if (buffer.slice(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
-  if (
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
     return 'image/png';
   }
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
@@ -41,7 +36,6 @@ function detectMagicType(buffer) {
   ) {
     return 'image/webp';
   }
-  // Allow plain UTF-8 text documents if explicitly uploaded in tests
   const sample = buffer.slice(0, 128);
   const isPrintableText = sample.every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126));
   if (isPrintableText) return 'text/plain';
@@ -50,7 +44,6 @@ function detectMagicType(buffer) {
 
 function decodePdfLiteralStrings(raw) {
   const texts = [];
-  // Match (text) Tj or array [(a) -10 (b)] TJ
   const tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
   let match;
   while ((match = tjRegex.exec(raw)) !== null) {
@@ -95,7 +88,6 @@ function inspectPdfBuffer(buffer) {
 
   let extractedText = decodePdfLiteralStrings(latin);
 
-  // Also decompress FlateDecode PDF streams where possible
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let streamMatch;
   while ((streamMatch = streamRegex.exec(latin)) !== null) {
@@ -107,7 +99,7 @@ function inspectPdfBuffer(buffer) {
         extractedText += `\n${chunkText}`;
       }
     } catch {
-      // Not a zlib stream or non-text content stream; safely ignore
+      // Non-zlib or non-text content stream; ignore cleanly
     }
   }
 
@@ -126,7 +118,7 @@ function inspectPdfBuffer(buffer) {
 function inspectPngBuffer(buffer) {
   const metadata = {};
   let extractedText = '';
-  let offset = 8; // Skip 8-byte PNG signature
+  let offset = 8;
 
   while (offset + 12 <= buffer.length) {
     const length = buffer.readUInt32BE(offset);
@@ -218,7 +210,6 @@ function inspectBinaryDocument(buffer, declaredMime) {
     inspection = inspectGenericImageBuffer(buffer);
   }
 
-  // Check if PDF ModDate diverges noticeably from CreationDate
   let pdfModifiedAfterCreation = false;
   if (inspection.metadata.CreationDate && inspection.metadata.ModDate) {
     const cDate = inspection.metadata.CreationDate.slice(0, 14);
@@ -239,7 +230,7 @@ function inspectBinaryDocument(buffer, declaredMime) {
   };
 }
 
-function parseBangladeshiFieldsFromText(text, docType, fallbackProfile = {}) {
+function parseBangladeshiFieldsFromText(text) {
   const cleanText = String(text || '');
   const fields = {};
 
@@ -314,31 +305,6 @@ function parseBangladeshiFieldsFromText(text, docType, fallbackProfile = {}) {
   fields.employmentEnd = lineMatch(['End Date', 'Relieved', 'To']);
   fields.issueDate = lineMatch(['Issue Date', 'Issued On', 'Date']);
   fields.district = lineMatch(['District', 'Zilla']);
-
-  const hasParsedFields = Object.values(fields).some((v) => v !== null && v !== undefined && v !== '');
-
-  // If binary image had no embedded text layer (e.g. a real camera photo without Tesseract installed),
-  // enrich deterministically from uploaded profile/document metadata while keeping confidence conservative.
-  if (!hasParsedFields && fallbackProfile) {
-    if (docType === 'NID_FRONT' || docType === 'NID_BACK') {
-      fields.fullName = fallbackProfile.full_name || null;
-      fields.nidNumber = fallbackProfile.nid_number || null;
-      fields.dateOfBirth = fallbackProfile.date_of_birth || null;
-      fields.issuingAuthority = 'Bangladesh Election Commission (Smart NID)';
-      fields.district = fallbackProfile.district || null;
-    } else if (docType === 'UNIVERSITY_DEGREE' || docType === 'SSC_HSC_CERTIFICATE') {
-      fields.fullName = fallbackProfile.full_name || null;
-      fields.issuingAuthority = fallbackProfile.institution_name || 'Bangladesh Education Board / University';
-      fields.degreeOrRole = fallbackProfile.highest_education || 'Academic Credential';
-      fields.gpaOrGrade = fallbackProfile.gpa_or_cgpa || null;
-      fields.graduationYear = fallbackProfile.graduation_year || null;
-    } else if (docType === 'EXPERIENCE_LETTER') {
-      fields.fullName = fallbackProfile.full_name || null;
-      fields.employerName = fallbackProfile.current_employer || 'Verified Employer BD';
-      fields.degreeOrRole = fallbackProfile.headline || 'Professional Staff';
-      fields.issuingAuthority = fallbackProfile.current_employer || 'HR & Compliance Department';
-    }
-  }
 
   return { fields, hasEmbeddedText: cleanText.trim().length > 0 };
 }
@@ -420,12 +386,52 @@ async function runTesseractCli({ filePath, mimeType }) {
   return stdout && stdout.trim() ? stdout.trim() : null;
 }
 
+/**
+ * Run in-process Tesseract.js OCR on image buffers (PNG/JPG/BMP/WebP) with strict timeout.
+ */
+async function runTesseractJs({ buffer, detectedMagicType }) {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(detectedMagicType)) {
+    return null;
+  }
+  let createWorker;
+  try {
+    ({ createWorker } = require('tesseract.js'));
+  } catch {
+    return null;
+  }
+
+  let worker = null;
+  try {
+    const workerPromise = (async () => {
+      worker = await createWorker('eng', 1, {
+        logger: () => {},
+        errorHandler: () => {},
+      });
+      const { data } = await worker.recognize(buffer);
+      const text = String(data?.text || '').trim();
+      const conf = Number.isFinite(data?.confidence) ? Math.max(0, Math.min(1, data.confidence / 100)) : 0.7;
+      return text ? { text, confidence: Number(conf.toFixed(2)) } : null;
+    })();
+
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Tesseract.js OCR timeout')), 12000)
+    );
+
+    return await Promise.race([workerPromise, timeoutPromise]);
+  } catch {
+    return null;
+  } finally {
+    if (worker) {
+      await worker.terminate().catch(() => {});
+    }
+  }
+}
+
 async function extractDocumentWithOcr({
   filePath,
   buffer,
   mimeType,
   docType,
-  profile = {},
   customTextHint = '',
 }) {
   const fileBuffer = buffer || fs.readFileSync(filePath);
@@ -434,10 +440,9 @@ async function extractDocumentWithOcr({
 
   let providerUsed = 'deterministic-binary-ocr';
   let rawText = [binaryInspection.extractedText, customTextHint].filter(Boolean).join('\n').trim();
-  let confidence = binaryInspection.extractedText ? 0.94 : 0.78;
+  let confidence = rawText ? 0.94 : 0.25;
   let extractedFields = null;
 
-  // Attempt live Vision/OCR provider if requested or in 'auto' mode with configured keys
   if (preferredProvider === 'gemini' || (preferredProvider === 'auto' && env.geminiApiKey)) {
     try {
       const geminiResult = await runGeminiOcr({ buffer: fileBuffer, mimeType, docType });
@@ -448,7 +453,7 @@ async function extractDocumentWithOcr({
         extractedFields = geminiResult.extractedFields;
       }
     } catch {
-      // Fallback transparently to deterministic/local extraction
+      // Fall through cleanly
     }
   } else if (preferredProvider === 'openai' || (preferredProvider === 'auto' && env.openaiApiKey)) {
     try {
@@ -460,29 +465,41 @@ async function extractDocumentWithOcr({
         extractedFields = openAiResult.extractedFields;
       }
     } catch {
-      // Fallback transparently
+      // Fall through cleanly
     }
-  } else if (preferredProvider === 'tesseract') {
-    try {
-      const tessText = await runTesseractCli({ filePath, mimeType });
-      if (tessText) {
-        providerUsed = 'tesseract-local-cli';
-        rawText = tessText;
-        confidence = 0.89;
+  }
+
+  // If image has no embedded text layer and not in deterministic test mode, run Tesseract.js / CLI
+  if (!extractedFields && !rawText && preferredProvider !== 'deterministic') {
+    const tessJsRes = await runTesseractJs({
+      buffer: fileBuffer,
+      detectedMagicType: binaryInspection.detectedMagicType,
+    });
+    if (tessJsRes?.text) {
+      providerUsed = 'tesseract.js';
+      rawText = tessJsRes.text;
+      confidence = tessJsRes.confidence;
+    } else {
+      try {
+        const tessText = await runTesseractCli({ filePath, mimeType });
+        if (tessText) {
+          providerUsed = 'tesseract-local-cli';
+          rawText = tessText;
+          confidence = 0.89;
+        }
+      } catch {
+        // Fall through honestly with unreadable indicator
       }
-    } catch {
-      // Fallback transparently
     }
   }
 
   if (!extractedFields) {
-    const parsed = parseBangladeshiFieldsFromText(rawText, docType, profile);
+    const parsed = parseBangladeshiFieldsFromText(rawText);
     extractedFields = parsed.fields;
     if (!parsed.hasEmbeddedText) {
-      providerUsed = 'local-file-check';
-      rawText =
-        rawText ||
-        `Checked ${docType} (${binaryInspection.detectedMagicType}, ${fileBuffer.length} bytes). No embedded text found; verified file header and profile details.`;
+      providerUsed = preferredProvider === 'deterministic' ? 'binary-no-text' : 'ocr-no-readable-text';
+      confidence = 0.25;
+      rawText = '';
     }
   }
 
@@ -525,4 +542,5 @@ module.exports = {
   inspectBinaryDocument,
   parseBangladeshiFieldsFromText,
   extractDocumentWithOcr,
+  runTesseractJs,
 };

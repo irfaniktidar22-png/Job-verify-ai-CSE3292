@@ -9,12 +9,25 @@ import {
   Copy,
   Check,
   Printer,
+  FileDown,
   PlusCircle,
   Send,
   MapPin,
   ArrowRight,
+  Lock,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import {
+  apiRequest,
+  createVerificationStream,
+  downloadAuthenticatedFile,
+} from '../api/client';
+import {
+  fetchVerificationRequests,
+  saveVerificationRequest,
+  removeVerificationRequest,
+} from '../api/verificationCrud';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -23,6 +36,7 @@ import FraudFindingsPanel from '../components/FraudFindingsPanel';
 import OcrExtractionCard from '../components/OcrExtractionCard';
 import DocumentUploadCard from '../components/DocumentUploadCard';
 import PrintableReportModal from '../components/PrintableReportModal';
+import VerificationRequestForm from '../components/VerificationRequestForm';
 
 export default function CandidateDashboard() {
   const { setProfile: setAuthProfile } = useAuth();
@@ -34,16 +48,30 @@ export default function CandidateDashboard() {
   const [printCase, setPrintCase] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [liveConnected, setLiveConnected] = useState(false);
 
   const [profileForm, setProfileForm] = useState(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [verifyingCase, setVerifyingCase] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState('');
+  const [consentBusyId, setConsentBusyId] = useState('');
+  const [requestForm, setRequestForm] = useState({
+    organizationName: '',
+    targetRole: '',
+    district: 'Dhaka',
+  });
+  const [editingCase, setEditingCase] = useState(null);
+  const [savingRequest, setSavingRequest] = useState(false);
+  const [deletingCaseId, setDeletingCaseId] = useState('');
 
   const loadDashboard = useCallback(async () => {
     try {
-      const res = await apiRequest('/api/candidate/dashboard');
-      setData(res);
+      const [res, verRes] = await Promise.all([
+        apiRequest('/api/candidate/dashboard'),
+        fetchVerificationRequests(),
+      ]);
+      const list = verRes?.verifications || res.verifications || [];
+      setData({ ...res, verifications: list });
       setAuthProfile(res.profile);
       setProfileForm({
         fullName: res.profile?.full_name || '',
@@ -61,8 +89,17 @@ export default function CandidateDashboard() {
         currentEmployer: res.profile?.current_employer || '',
         yearsExperience: res.profile?.years_experience || 0,
       });
-      if (res.verifications?.length > 0) {
-        setSelectedCaseId((prev) => prev || res.verifications[0].id);
+      setRequestForm((prev) =>
+        prev.organizationName || prev.targetRole
+          ? prev
+          : { ...prev, district: res.profile?.district || 'Dhaka' }
+      );
+      if (list.length > 0) {
+        setSelectedCaseId((prev) =>
+          prev && list.some((v) => v.id === prev) ? prev : list[0].id
+        );
+      } else {
+        setSelectedCaseId(null);
       }
     } catch (err) {
       setError(err.message);
@@ -75,6 +112,40 @@ export default function CandidateDashboard() {
     loadDashboard();
   }, [loadDashboard]);
 
+  const verifications = data?.verifications || [];
+  const activeCase = verifications.find((v) => v.id === selectedCaseId) || verifications[0] || null;
+  const consents = data?.consents || [];
+
+  // Subscribe to SSE live status updates using short-lived scoped stream tokens
+  useEffect(() => {
+    if (!activeCase?.id) return undefined;
+    let teardown = () => {};
+    let cancelled = false;
+
+    createVerificationStream(activeCase.id, {
+      onConnectionChange: (connected) => {
+        if (!cancelled) setLiveConnected(connected);
+      },
+      onEvent: (parsed) => {
+        if (
+          ['STATUS_UPDATED', 'CONSENT_UPDATED', 'PIPELINE_COMPLETED', 'DOCUMENT_ADDED'].includes(
+            parsed.eventType
+          )
+        ) {
+          loadDashboard();
+        }
+      },
+    }).then((fn) => {
+      if (cancelled) fn();
+      else teardown = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      teardown();
+    };
+  }, [activeCase?.id, loadDashboard]);
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-12 text-center text-sm text-gray-500">
@@ -83,8 +154,6 @@ export default function CandidateDashboard() {
     );
   }
 
-  const verifications = data?.verifications || [];
-  const activeCase = verifications.find((v) => v.id === selectedCaseId) || verifications[0] || null;
   const badge = data?.reusableVerifiedBadge;
 
   const handleCopyVerifyUrl = () => {
@@ -105,7 +174,7 @@ export default function CandidateDashboard() {
         method: 'PUT',
         body: profileForm,
       });
-      setMessage('Profile updated and risk checks refreshed.');
+      setMessage('Profile updated and advisory risk screening refreshed.');
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -134,6 +203,68 @@ export default function CandidateDashboard() {
     }
   };
 
+  const handleSaveVerificationRequest = async (e) => {
+    e.preventDefault();
+    setSavingRequest(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await saveVerificationRequest(requestForm, editingCase?.id || null);
+      setSelectedCaseId(res.verification.id);
+      setEditingCase(null);
+      setRequestForm({
+        organizationName: '',
+        targetRole: '',
+        district: data?.profile?.district || 'Dhaka',
+      });
+      setMessage(
+        editingCase
+          ? 'Verification request updated (PUT).'
+          : 'Verification request created in database (POST).'
+      );
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingRequest(false);
+    }
+  };
+
+  const handleEditVerificationRequest = (v) => {
+    setEditingCase(v);
+    setRequestForm({
+      organizationName: v.organization_name || '',
+      targetRole: v.target_role || '',
+      district: v.district || data?.profile?.district || 'Dhaka',
+    });
+    setError('');
+    setMessage(`Editing "${v.organization_name} — ${v.target_role}". Submit below to save changes.`);
+  };
+
+  const handleDeleteVerificationRequest = async (v) => {
+    setDeletingCaseId(v.id);
+    setError('');
+    setMessage('');
+    try {
+      const deleted = await removeVerificationRequest(v);
+      if (!deleted) return;
+      if (editingCase?.id === v.id) {
+        setEditingCase(null);
+        setRequestForm({
+          organizationName: '',
+          targetRole: '',
+          district: data?.profile?.district || 'Dhaka',
+        });
+      }
+      setMessage('Verification request deleted from database (DELETE).');
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingCaseId('');
+    }
+  };
+
   const handleVerifyDocument = async (caseId) => {
     setVerifyingCase(true);
     setError('');
@@ -142,7 +273,7 @@ export default function CandidateDashboard() {
       const res = await apiRequest(`/api/candidate/verifications/${caseId}/submit`, {
         method: 'POST',
       });
-      setMessage(`Verification check finished. Status: ${res.verification.status}.`);
+      setMessage(`AI screening finished (Status: ${res.verification.status}). Awaiting source evidence & Admin review.`);
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -152,6 +283,7 @@ export default function CandidateDashboard() {
   };
 
   const handleDeleteDocument = async (caseId, docId) => {
+    if (!window.confirm('Are you sure you want to remove this document?')) return;
     setDeletingDocId(docId);
     setError('');
     setMessage('');
@@ -168,9 +300,34 @@ export default function CandidateDashboard() {
     }
   };
 
+  const handleConsentAction = async (consentId, action) => {
+    setConsentBusyId(consentId);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/api/consents/${consentId}/${action}`, { method: 'POST' });
+      setMessage(`Consent ${action === 'grant' ? 'granted' : 'revoked'} successfully.`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setConsentBusyId('');
+    }
+  };
+
+  const handleDownloadPdf = async (caseObj) => {
+    try {
+      await downloadAuthenticatedFile(
+        `/api/verifications/${caseObj.id}/report.pdf`,
+        `job-verify-report-${caseObj.verification_token || caseObj.id.slice(0, 8)}.pdf`
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-      {/* Header Card */}
       <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
           <div>
@@ -182,10 +339,15 @@ export default function CandidateDashboard() {
                 <MapPin className="h-3 w-3 text-gray-500" />
                 {data?.profile?.district}, {data?.profile?.division}
               </span>
+              {liveConnected && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  ● Live Status Connected
+                </span>
+              )}
             </div>
             <h1 className="mt-2 text-xl font-bold text-gray-900">{data?.profile?.full_name}</h1>
             <p className="mt-0.5 text-xs text-gray-600">
-              {data?.profile?.headline || 'Candidate'} • NID:{' '}
+              {data?.profile?.headline || 'Candidate'} • NID (Encrypted at Rest):{' '}
               <span className="font-mono font-medium">{data?.profile?.nid_number}</span>
             </p>
           </div>
@@ -207,7 +369,6 @@ export default function CandidateDashboard() {
                 <p className="font-mono text-xs font-bold text-gray-900">
                   {badge.verificationToken}
                 </p>
-                <p className="text-[11px] text-gray-600">Scan QR to Verify</p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -226,7 +387,7 @@ export default function CandidateDashboard() {
                     className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700"
                   >
                     <QrCode className="h-3 w-3" />
-                    Check QR / Token
+                    Verify QR
                   </Link>
                 </div>
               </div>
@@ -234,14 +395,16 @@ export default function CandidateDashboard() {
           ) : (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
               <p className="font-semibold text-gray-800">Not Verified Yet</p>
-              <p className="mt-0.5">Add your documents below to receive your verified QR badge.</p>
+              <p className="mt-0.5">
+                Upload documents for OCR screening, then complete source evidence verification.
+              </p>
             </div>
           )}
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm">
+      <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm sm:grid-cols-4">
         <button
           type="button"
           onClick={() => setActiveTab('documents')}
@@ -253,6 +416,18 @@ export default function CandidateDashboard() {
         >
           <FileText className="h-4 w-4" />
           <span>My Documents</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('consents')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            activeTab === 'consents'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 hover:bg-gray-50'
+          }`}
+        >
+          <Lock className="h-4 w-4" />
+          <span>Consent ({consents.length})</span>
         </button>
         <button
           type="button"
@@ -319,24 +494,38 @@ export default function CandidateDashboard() {
                       riskLevel={activeCase.risk_level}
                       riskScore={activeCase.risk_score}
                     />
+                    {activeCase.isTestData && (
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                        Synthetic Demo Data
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1.5 text-sm font-semibold text-gray-900">
                     {activeCase.organization_name} — {activeCase.target_role}
                   </p>
                   <p className="text-xs text-gray-500">
                     Request ID: <span className="font-mono">{activeCase.id.slice(0, 8)}</span> •
-                    District: {activeCase.district}
+                    District: {activeCase.district} • Verified Source Evidence:{' '}
+                    {activeCase.evidenceSummary?.verifiedEvidenceCount || 0}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => handleDownloadPdf(activeCase)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    PDF Report
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPrintCase(activeCase)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Download Report
+                    Print / JSON
                   </button>
 
                   {['PENDING', 'REJECTED', 'FLAGGED'].includes(activeCase.status) && (
@@ -347,7 +536,7 @@ export default function CandidateDashboard() {
                       className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {verifyingCase ? 'Checking...' : 'Verify Document'}
+                      {verifyingCase ? 'Screening...' : 'Run Screening & Submit'}
                     </button>
                   )}
 
@@ -361,6 +550,12 @@ export default function CandidateDashboard() {
                 </div>
               </div>
 
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900">
+                <strong>Transparency Notice:</strong> AI OCR extraction and fraud scoring are
+                advisory screening tools only. Final <code>VERIFIED</code> status requires manual
+                review and verified source evidence.
+              </div>
+
               <StateTimeline verification={activeCase} />
 
               {activeCase.status !== 'VERIFIED' && (
@@ -368,7 +563,7 @@ export default function CandidateDashboard() {
                   verificationId={activeCase.id}
                   onUploaded={(updated) => {
                     setMessage(
-                      `Document added. Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status || 'Updated'}).`
+                      `Document added. Advisory Risk Score: ${updated?.risk_score ?? 0}/100 (${updated?.status || 'Updated'}).`
                     );
                     loadDashboard();
                   }}
@@ -399,7 +594,80 @@ export default function CandidateDashboard() {
         </div>
       )}
 
-      {/* TAB 2: My Profile */}
+      {/* TAB 2: Consent Management */}
+      {activeTab === 'consents' && (
+        <div className="mt-5 space-y-3 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="border-b border-gray-100 pb-3">
+            <h2 className="text-base font-semibold text-gray-900">Recruiter Access Consent</h2>
+            <p className="text-xs text-gray-500">
+              Recruiters can only view your uploaded documents and verification case when consent is
+              explicitly granted. You can revoke access at any time.
+            </p>
+          </div>
+
+          {consents.length === 0 ? (
+            <p className="py-6 text-center text-xs text-gray-500">
+              No recruiter consent requests yet.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {consents.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-gray-900">
+                        {c.organization_name || c.recruiter_name}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          c.status === 'GRANTED'
+                            ? 'bg-green-100 text-green-800'
+                            : c.status === 'REVOKED'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-gray-600">
+                      Role: {c.target_role} • Purpose: {c.purpose}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {c.status !== 'GRANTED' && (
+                      <button
+                        type="button"
+                        disabled={consentBusyId === c.id}
+                        onClick={() => handleConsentAction(c.id, 'grant')}
+                        className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-60"
+                      >
+                        Grant Access
+                      </button>
+                    )}
+                    {c.status === 'GRANTED' && (
+                      <button
+                        type="button"
+                        disabled={consentBusyId === c.id}
+                        onClick={() => handleConsentAction(c.id, 'revoke')}
+                        className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60"
+                      >
+                        Revoke Access
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: My Profile */}
       {activeTab === 'profile' && profileForm && (
         <form
           onSubmit={handleSaveProfile}
@@ -539,59 +807,99 @@ export default function CandidateDashboard() {
         </form>
       )}
 
-      {/* TAB 3: Requests */}
+      {/* TAB 4: Requests (Full CRUD) */}
       {activeTab === 'history' && (
-        <div className="mt-5 space-y-3">
+        <div className="mt-5 space-y-4">
+          <VerificationRequestForm
+            form={requestForm}
+            onChange={setRequestForm}
+            onSubmit={handleSaveVerificationRequest}
+            editingCase={editingCase}
+            onCancelEdit={() => {
+              setEditingCase(null);
+              setRequestForm({
+                organizationName: '',
+                targetRole: '',
+                district: data?.profile?.district || 'Dhaka',
+              });
+            }}
+            submitting={savingRequest}
+          />
+
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-gray-900">All Verification Requests</h2>
-            <button
-              type="button"
-              onClick={handleCreateVerification}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              <PlusCircle className="h-3.5 w-3.5" />
-              New Request
-            </button>
+            <h2 className="text-sm font-semibold text-gray-900">
+              All Verification Requests ({verifications.length})
+            </h2>
           </div>
 
-          {verifications.map((v) => (
-            <div
-              key={v.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-            >
-              <div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={v.status} size="sm" />
-                  <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
-                </div>
-                <p className="mt-1.5 text-sm font-semibold text-gray-900">
-                  {v.organization_name} — {v.target_role}
-                </p>
-                <p className="text-xs text-gray-500">
-                  {v.district}, {v.division} • {v.documents?.length || 0} document(s) •{' '}
-                  {v.verification_token || 'Token not issued yet'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedCaseId(v.id);
-                    setActiveTab('documents');
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                >
-                  Open
-                </button>
-                <Link
-                  to={`/cases/${v.id}`}
-                  className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
-                >
-                  View Details
-                </Link>
-              </div>
+          {verifications.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-xs text-gray-500">
+              No verification requests yet. Use the form above to create one.
             </div>
-          ))}
+          ) : (
+            verifications.map((v) => (
+              <div
+                key={v.id}
+                className="request-row rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={v.status} size="sm" />
+                    <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
+                    <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+                      {v.request_source === 'RECRUITER_REQUEST' ? 'Recruiter Request' : 'Self Request'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-semibold text-gray-900">
+                    {v.organization_name} — {v.target_role}
+                  </p>
+                  <p className="text-xs text-gray-500">
+                    {v.district}, {v.division} • {v.documents?.length || 0} document(s) •{' '}
+                    {v.verification_token || 'Token not issued yet'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCaseId(v.id);
+                      setActiveTab('documents');
+                    }}
+                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    Open
+                  </button>
+                  {v.status !== 'VERIFIED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleEditVerificationRequest(v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+                  )}
+                  {v.request_source === 'CANDIDATE_SELF' && v.status !== 'VERIFIED' && (
+                    <button
+                      type="button"
+                      disabled={deletingCaseId === v.id}
+                      onClick={() => handleDeleteVerificationRequest(v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      {deletingCaseId === v.id ? 'Deleting...' : 'Delete'}
+                    </button>
+                  )}
+                  <Link
+                    to={`/cases/${v.id}`}
+                    className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
+                  >
+                    View Details
+                  </Link>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 

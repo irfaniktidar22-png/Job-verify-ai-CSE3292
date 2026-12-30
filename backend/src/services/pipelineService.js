@@ -1,10 +1,14 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
+const env = require('../config/env');
 const storage = require('./storageService');
 const { extractDocumentWithOcr } = require('./ocrService');
 const { analyzeVerificationFraud } = require('./fraudDetector');
 const { STATUS, recordAuditLog, transitionVerification } = require('./stateMachine');
-const { verifyStoredPayloadIntegrity, maskNid } = require('./cryptoReport');
+const { verifyStoredPayloadIntegrity, maskNid, resolveProfileNid } = require('./cryptoReport');
+const { getCaseEvidenceAndReviews, checkEvidenceGate } = require('./evidenceService');
+const { publishVerificationEvent } = require('./liveEventsService');
 
 async function ingestDocument(db, {
   verificationId,
@@ -14,6 +18,7 @@ async function ingestDocument(db, {
   profile,
   actor,
   customTextHint = '',
+  isTestData = false,
 }) {
   const buffer = fs.readFileSync(file.path);
   const fileSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
@@ -27,17 +32,36 @@ async function ingestDocument(db, {
     customTextHint,
   });
 
+  // Reject binary executables/disguised unknown payloads immediately
+  if (!['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(ocrResult.binaryInspection?.detectedMagicType)) {
+    storage.remove(file.path);
+    const err = new Error(
+      'Uploaded file signature is unrecognized or unsupported. Upload a valid PDF, PNG, JPEG, or WebP document.'
+    );
+    err.statusCode = 415;
+    throw err;
+  }
+
+  const verification = db
+    .prepare('SELECT status, is_test_data FROM verifications WHERE id = ?')
+    .get(verificationId);
+
   const docId = crypto.randomUUID();
   const now = new Date().toISOString();
+  const effectiveTestFlag = isTestData || verification?.is_test_data ? 1 : 0;
+  // Store relative path inside uploadDir so SQLite DB + uploads folder remain portable across OS/machines
+  const portableRelativePath = path
+    .relative(env.uploadDir, file.path)
+    .replace(/\\/g, '/') || file.filename;
 
   db.prepare(`
     INSERT INTO documents (
       id, verification_id, candidate_user_id, doc_type,
       original_filename, stored_filename, storage_path, storage_driver,
       mime_type, file_size, file_sha256,
-      ocr_provider, ocr_confidence, extracted_text,
-      extracted_fields_json, metadata_flags_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ocr_status, ocr_provider, ocr_confidence, extracted_text,
+      extracted_fields_json, metadata_flags_json, is_test_data, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     docId,
     verificationId,
@@ -45,40 +69,47 @@ async function ingestDocument(db, {
     docType,
     file.originalname,
     file.filename,
-    file.path,
+    portableRelativePath,
     storage.driver,
     file.mimetype,
     file.size,
     fileSha256,
+    'COMPLETED',
     ocrResult.provider,
     ocrResult.confidence,
     ocrResult.rawText,
     JSON.stringify(ocrResult.extractedFields || {}),
     JSON.stringify(ocrResult.metadataFlags || []),
+    effectiveTestFlag,
     now
   );
 
-  const currentVerification = db
-    .prepare('SELECT status FROM verifications WHERE id = ?')
-    .get(verificationId);
-
   recordAuditLog(db, {
     verificationId,
-    fromStatus: currentVerification?.status || STATUS.PENDING,
-    toStatus: currentVerification?.status || STATUS.PENDING,
+    fromStatus: verification?.status || STATUS.PENDING,
+    toStatus: verification?.status || STATUS.PENDING,
     actorId: actor?.id || candidateUserId,
     actorRole: actor?.role || 'candidate',
     actorName: actor?.name || profile?.full_name || 'Candidate',
     actionType: 'DOCUMENT_ADDED',
-    reason: `Added ${docType} (${file.originalname})`,
+    targetType: 'document',
+    targetId: docId,
+    reason: `Added ${docType} (${file.originalname}) via ${ocrResult.provider}`,
     metadata: {
       documentId: docId,
       docType,
       fileSha256,
+      ocrProvider: ocrResult.provider,
       ocrConfidence: ocrResult.confidence,
       metadataFlags: ocrResult.metadataFlags.length,
     },
     createdAt: now,
+  });
+
+  publishVerificationEvent(verificationId, 'DOCUMENT_ADDED', {
+    documentId: docId,
+    docType,
+    ocrProvider: ocrResult.provider,
   });
 
   return db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
@@ -106,6 +137,7 @@ async function runVerificationPipeline(db, {
   const fraudReport = analyzeVerificationFraud(db, { verification, profile, documents });
 
   const ocrSummary = {
+    advisoryOnly: true,
     totalDocuments: documents.length,
     providersUsed: [...new Set(documents.map((d) => d.ocr_provider).filter(Boolean))],
     averageConfidence:
@@ -156,8 +188,11 @@ async function runVerificationPipeline(db, {
     actorRole: actor?.role || 'system',
     actorName: actor?.name || 'Job Verify AI',
     actionType: 'DOCUMENT_CHECK',
-    reason: `Document check finished: Risk ${fraudReport.riskScore}/100 (${fraudReport.riskLevel}), ${fraudReport.findings.length} issue(s) found`,
+    targetType: 'verification',
+    targetId: verificationId,
+    reason: `AI screening finished (advisory only): Risk ${fraudReport.riskScore}/100 (${fraudReport.riskLevel}), ${fraudReport.findings.length} finding(s)`,
     metadata: {
+      advisoryOnly: true,
       riskScore: fraudReport.riskScore,
       riskLevel: fraudReport.riskLevel,
       recommendation: fraudReport.recommendation,
@@ -172,7 +207,7 @@ async function runVerificationPipeline(db, {
         verificationId,
         toStatus: STATUS.UNDER_REVIEW,
         actor: { id: actor?.id || null, role: 'system', name: 'Job Verify AI' },
-        reason: 'Documents checked automatically and sent for recruiter review.',
+        reason: 'AI screening finished; forwarded for manual review & source evidence check.',
       });
       latestStatus = updated.status;
     }
@@ -185,8 +220,8 @@ async function runVerificationPipeline(db, {
       await transitionVerification(db, {
         verificationId,
         toStatus: STATUS.FLAGGED,
-        actor: { id: null, role: 'system', name: 'Document Check System' },
-        reason: `Auto-flagged due to high risk (${fraudReport.riskScore}/100): ${topReasons}`,
+        actor: { id: null, role: 'system', name: 'AI Risk Screening' },
+        reason: `Auto-flagged due to high advisory risk (${fraudReport.riskScore}/100): ${topReasons}`,
       });
     } else if (latestStatus === STATUS.FLAGGED && fraudReport.riskLevel !== 'HIGH') {
       await transitionVerification(db, {
@@ -197,6 +232,11 @@ async function runVerificationPipeline(db, {
       });
     }
   }
+
+  publishVerificationEvent(verificationId, 'PIPELINE_COMPLETED', {
+    riskScore: fraudReport.riskScore,
+    riskLevel: fraudReport.riskLevel,
+  });
 
   return hydrateVerification(db, verificationId);
 }
@@ -213,33 +253,52 @@ function hydrateVerification(db, verificationId, { includeFullNid = true } = {})
     .all(verificationId)
     .map((doc) => ({
       ...doc,
-      url: storage.getPublicUrl(doc.stored_filename),
+      url: doc.stored_filename.startsWith('samples/')
+        ? storage.getPublicUrl(doc.stored_filename)
+        : `/api/documents/${doc.id}/content`,
       extractedFields: JSON.parse(doc.extracted_fields_json || '{}'),
       metadataFlags: JSON.parse(doc.metadata_flags_json || '[]'),
     }));
 
   const auditLogs = db
-    .prepare('SELECT * FROM audit_logs WHERE verification_id = ? ORDER BY created_at ASC')
+    .prepare('SELECT * FROM audit_logs WHERE verification_id = ? ORDER BY seq_no ASC, created_at ASC')
     .all(verificationId)
     .map((log) => ({
       ...log,
       metadata: JSON.parse(log.metadata_json || '{}'),
     }));
 
+  const { evidence, manualReviews, summary: evidenceSummary } = getCaseEvidenceAndReviews(
+    db,
+    verificationId
+  );
+  const evidenceGate = checkEvidenceGate(db, verification);
   const cryptoIntegrity = verifyStoredPayloadIntegrity(verification);
+
+  const plainNid = resolveProfileNid(profile);
+  const maskedNid = profile?.nid_masked || maskNid(plainNid);
 
   return {
     ...verification,
+    isTestData: Boolean(verification.is_test_data),
+    aiScreeningDisclaimer:
+      'AI OCR and fraud scoring are advisory screening signals only. VERIFIED status requires verified source evidence.',
     fraudFindings: JSON.parse(verification.fraud_findings_json || '[]'),
     ocrSummary: JSON.parse(verification.ocr_summary_json || '{}'),
     profile: profile
       ? {
           ...profile,
-          nid_number: includeFullNid ? profile.nid_number : maskNid(profile.nid_number),
-          nid_masked: maskNid(profile.nid_number),
+          nid_encrypted: undefined,
+          nid_hmac: undefined,
+          nid_number: includeFullNid ? plainNid : maskedNid,
+          nid_masked: maskedNid,
         }
       : null,
     documents,
+    evidence,
+    manualReviews,
+    evidenceSummary,
+    evidenceGate,
     auditLogs,
     cryptoIntegrity,
   };

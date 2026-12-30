@@ -87,7 +87,7 @@ export default function DocumentUploadCard({ verificationId, onUploaded }) {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt"
+              accept=".jpg,.jpeg,.png,.webp,.pdf"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
               className="w-full rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-blue-600 file:px-3 file:py-1 file:text-xs file:font-medium file:text-white hover:file:bg-blue-700"
             />
@@ -117,7 +117,7 @@ export default function DocumentUploadCard({ verificationId, onUploaded }) {
       {samples.length > 0 && (
         <div className="mt-4 border-t border-gray-100 pt-3">
           <p className="text-xs font-medium text-gray-500">
-            Sample Test Files (download and upload to test clean vs. tampered files):
+            Synthetic Test Samples (Demo Only — download and upload to test clean vs. tampered files):
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {samples.map((s) => (

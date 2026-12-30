@@ -1,12 +1,20 @@
 const express = require('express');
-const crypto = require('node:crypto');
+const path = require('node:path');
+const env = require('../config/env');
 const { getDb } = require('../db/database');
 const { findDistrict } = require('../data/bangladeshDistricts');
+const { encryptPii, decryptPii, computeNidBlindIndex, maskNid } = require('../config/crypto');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { uploadMiddleware } = require('../middleware/upload');
 const storage = require('../services/storageService');
 const { STATUS, recordAuditLog, transitionVerification } = require('../services/stateMachine');
 const { ingestDocument, runVerificationPipeline, hydrateVerification } = require('../services/pipelineService');
+const {
+  createVerification,
+  getVerifications,
+  updateVerification,
+  deleteVerification,
+} = require('../controllers/candidateVerificationController');
 
 const router = express.Router();
 
@@ -21,22 +29,54 @@ const VALID_DOC_TYPES = new Set([
   'OTHER',
 ]);
 
+function hydrateOwnerProfile(profile) {
+  if (!profile) return null;
+  let plainNid = profile.nid_number;
+  if (profile.nid_encrypted) {
+    try {
+      plainNid = decryptPii(profile.nid_encrypted);
+    } catch {
+      plainNid = profile.nid_number;
+    }
+  }
+  return {
+    ...profile,
+    nid_encrypted: undefined,
+    nid_hmac: undefined,
+    nid_number: plainNid,
+    nid_masked: profile.nid_masked || maskNid(plainNid),
+  };
+}
+
 router.get('/dashboard', (req, res) => {
   const db = getDb();
-  const profile = db
-    .prepare('SELECT * FROM candidate_profiles WHERE user_id = ?')
-    .get(req.user.id);
+  const profile = hydrateOwnerProfile(
+    db.prepare('SELECT * FROM candidate_profiles WHERE user_id = ?').get(req.user.id)
+  );
 
   const verificationRows = db
     .prepare('SELECT id FROM verifications WHERE candidate_user_id = ? ORDER BY created_at DESC')
     .all(req.user.id);
 
-  const verifications = verificationRows.map((r) => hydrateVerification(db, r.id));
+  const verifications = verificationRows.map((r) => hydrateVerification(db, r.id, { includeFullNid: true }));
   const activeVerified = verifications.find((v) => v.status === STATUS.VERIFIED) || null;
+
+  const consents = db
+    .prepare(`
+      SELECT c.*, u.full_name AS recruiter_name, u.organization_name, u.organization_type,
+             v.target_role, v.status AS verification_status
+      FROM consents c
+      JOIN users u ON u.id = c.recruiter_user_id
+      JOIN verifications v ON v.id = c.verification_id
+      WHERE c.candidate_user_id = ?
+      ORDER BY c.created_at DESC
+    `)
+    .all(req.user.id);
 
   return res.json({
     user: req.user,
     profile,
+    consents,
     reusableVerifiedBadge: activeVerified
       ? {
           active: true,
@@ -47,6 +87,7 @@ router.get('/dashboard', (req, res) => {
           verifiedAt: activeVerified.verified_at,
           district: activeVerified.district,
           division: activeVerified.division,
+          isTestData: Boolean(activeVerified.is_test_data),
         }
       : { active: false },
     verifications,
@@ -56,13 +97,14 @@ router.get('/dashboard', (req, res) => {
 router.put('/profile', async (req, res, next) => {
   try {
     const db = getDb();
-    const existing = db
+    const existingRaw = db
       .prepare('SELECT * FROM candidate_profiles WHERE user_id = ?')
       .get(req.user.id);
 
-    if (!existing) {
+    if (!existingRaw) {
       return res.status(404).json({ error: 'Candidate profile not found' });
     }
+    const existing = hydrateOwnerProfile(existingRaw);
 
     const {
       fullName = existing.full_name,
@@ -96,10 +138,17 @@ router.put('/profile', async (req, res, next) => {
     }
 
     const now = new Date().toISOString();
+    const nidEncrypted = encryptPii(cleanNid);
+    const nidHmac = computeNidBlindIndex(cleanNid);
+    const nidMasked = maskNid(cleanNid);
+
     db.prepare(`
       UPDATE candidate_profiles
       SET full_name = ?,
           nid_number = ?,
+          nid_encrypted = ?,
+          nid_hmac = ?,
+          nid_masked = ?,
           date_of_birth = ?,
           phone = ?,
           division = ?,
@@ -117,7 +166,10 @@ router.put('/profile', async (req, res, next) => {
       WHERE user_id = ?
     `).run(
       String(fullName).trim(),
-      cleanNid,
+      nidMasked,
+      nidEncrypted,
+      nidHmac,
+      nidMasked,
       String(dateOfBirth).trim(),
       String(phone).trim(),
       matchedDistrict.division,
@@ -142,7 +194,17 @@ router.put('/profile', async (req, res, next) => {
       req.user.id
     );
 
-    // Keep unverified requests synced with updated profile district and re-calculate risk score
+    recordAuditLog(db, {
+      actorId: req.user.id,
+      actorRole: 'candidate',
+      actorName: String(fullName).trim(),
+      actionType: 'PROFILE_UPDATED',
+      targetType: 'candidate_profile',
+      targetId: existing.id,
+      reason: `Updated candidate profile (${matchedDistrict.name}, ${matchedDistrict.division})`,
+      createdAt: now,
+    });
+
     db.prepare(`
       UPDATE verifications
       SET district = ?, division = ?, updated_at = ?
@@ -161,67 +223,19 @@ router.put('/profile', async (req, res, next) => {
       });
     }
 
-    const updated = db
-      .prepare('SELECT * FROM candidate_profiles WHERE user_id = ?')
-      .get(req.user.id);
+    const updated = hydrateOwnerProfile(
+      db.prepare('SELECT * FROM candidate_profiles WHERE user_id = ?').get(req.user.id)
+    );
     return res.json({ profile: updated });
   } catch (err) {
     return next(err);
   }
 });
 
-router.post('/verifications', (req, res) => {
-  const db = getDb();
-  const profile = db
-    .prepare('SELECT * FROM candidate_profiles WHERE user_id = ?')
-    .get(req.user.id);
-
-  if (!profile) {
-    return res.status(404).json({ error: 'Candidate profile not found' });
-  }
-
-  const { targetRole = profile.headline || 'Job Seeker', organizationName = 'My Verification Profile' } =
-    req.body || {};
-
-  const verificationId = crypto.randomUUID();
-  const now = new Date().toISOString();
-
-  db.prepare(`
-    INSERT INTO verifications (
-      id, candidate_user_id, candidate_profile_id,
-      requested_by_user_id, request_source, organization_name, target_role,
-      district, division, status, risk_score, risk_level,
-      submitted_at, created_at, updated_at
-    ) VALUES (?, ?, ?, NULL, 'CANDIDATE_SELF', ?, ?, ?, ?, 'PENDING', 0, 'LOW', ?, ?, ?)
-  `).run(
-    verificationId,
-    req.user.id,
-    profile.id,
-    String(organizationName).trim(),
-    String(targetRole).trim(),
-    profile.district,
-    profile.division,
-    now,
-    now,
-    now
-  );
-
-  recordAuditLog(db, {
-    verificationId,
-    fromStatus: null,
-    toStatus: STATUS.PENDING,
-    actorId: req.user.id,
-    actorRole: 'candidate',
-    actorName: profile.full_name,
-    actionType: 'CREATED',
-    reason: `Candidate started a verification request (${profile.district}, ${profile.division})`,
-    createdAt: now,
-  });
-
-  return res.status(201).json({
-    verification: hydrateVerification(db, verificationId),
-  });
-});
+router.get('/verifications', getVerifications);
+router.post('/verifications', createVerification);
+router.put('/verifications/:id', updateVerification);
+router.delete('/verifications/:id', deleteVerification);
 
 router.post(
   '/verifications/:id/documents',
@@ -234,9 +248,11 @@ router.post(
         .get(req.params.id, req.user.id);
 
       if (!verification) {
+        if (req.file?.path) storage.remove(req.file.path);
         return res.status(404).json({ error: 'Verification request not found' });
       }
       if (verification.status === STATUS.VERIFIED) {
+        if (req.file?.path) storage.remove(req.file.path);
         return res.status(409).json({
           error: 'Verified records are locked. Create a new request to add new documents.',
         });
@@ -247,6 +263,7 @@ router.post(
 
       const docType = String(req.body?.docType || 'OTHER').toUpperCase();
       if (!VALID_DOC_TYPES.has(docType)) {
+        storage.remove(req.file.path);
         return res.status(400).json({
           error: `Invalid docType. Allowed: ${[...VALID_DOC_TYPES].join(', ')}`,
         });
@@ -264,9 +281,9 @@ router.post(
         profile,
         actor: { id: req.user.id, role: 'candidate', name: profile.full_name },
         customTextHint: req.body?.customTextHint || '',
+        isTestData: Boolean(verification.is_test_data || req.user.is_test_data),
       });
 
-      // Automatically refresh fraud risk summary when new evidence arrives
       const hydrated = await runVerificationPipeline(db, {
         verificationId: verification.id,
         actor: { id: req.user.id, role: 'candidate', name: profile.full_name },
@@ -276,6 +293,7 @@ router.post(
       return res.status(201).json({
         document: {
           ...doc,
+          url: `/api/documents/${doc.id}/content`,
           extractedFields: JSON.parse(doc.extracted_fields_json || '{}'),
           metadataFlags: JSON.parse(doc.metadata_flags_json || '[]'),
         },
@@ -311,7 +329,10 @@ router.delete('/verifications/:id/documents/:docId', async (req, res, next) => {
 
     db.prepare('DELETE FROM documents WHERE id = ?').run(doc.id);
     if (doc.stored_filename && !doc.stored_filename.startsWith('samples/')) {
-      storage.remove(doc.storage_path);
+      const resolvedPath = path.isAbsolute(doc.stored_filename)
+        ? doc.stored_filename
+        : path.resolve(env.uploadDir, doc.stored_filename);
+      storage.remove(resolvedPath);
     }
 
     const now = new Date().toISOString();
@@ -323,6 +344,8 @@ router.delete('/verifications/:id/documents/:docId', async (req, res, next) => {
       actorRole: 'candidate',
       actorName: req.user.full_name,
       actionType: 'DOCUMENT_REMOVED',
+      targetType: 'document',
+      targetId: doc.id,
       reason: `Removed ${doc.doc_type} (${doc.original_filename})`,
       createdAt: now,
     });

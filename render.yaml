@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: jobverify-ai
+    runtime: node
+    plan: starter
+    buildCommand: npm run setup
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: jobverify-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: ENABLE_DEMO_ACCOUNTS
+        value: "false"
+      - key: OCR_PROVIDER
+        value: auto
+      - key: DB_PATH
+        value: /var/data/job_verify_ai.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: BACKUP_DIR
+        value: /var/data/backups
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PII_ENCRYPTION_KEY
+        generateValue: true
+      - key: PII_HMAC_KEY
+        generateValue: true
+      - key: ADMIN_BOOTSTRAP_EMAIL
+        sync: false
+      - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: ADMIN_BOOTSTRAP_NAME
+        value: Platform Administrator

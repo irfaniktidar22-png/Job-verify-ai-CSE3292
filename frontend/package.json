@@ -4,6 +4,9 @@
   "description": "Dual-Dashboard React + Tailwind Frontend for Job Verify AI (64 Districts of Bangladesh)",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
