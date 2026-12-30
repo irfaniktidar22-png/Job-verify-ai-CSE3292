@@ -15,12 +15,19 @@ import {
   MapPin,
   ArrowRight,
   Lock,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import {
   apiRequest,
   createVerificationStream,
   downloadAuthenticatedFile,
 } from '../api/client';
+import {
+  fetchVerificationRequests,
+  saveVerificationRequest,
+  removeVerificationRequest,
+} from '../api/verificationCrud';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import StateTimeline from '../components/StateTimeline';
@@ -29,6 +36,7 @@ import FraudFindingsPanel from '../components/FraudFindingsPanel';
 import OcrExtractionCard from '../components/OcrExtractionCard';
 import DocumentUploadCard from '../components/DocumentUploadCard';
 import PrintableReportModal from '../components/PrintableReportModal';
+import VerificationRequestForm from '../components/VerificationRequestForm';
 
 export default function CandidateDashboard() {
   const { setProfile: setAuthProfile } = useAuth();
@@ -47,11 +55,23 @@ export default function CandidateDashboard() {
   const [verifyingCase, setVerifyingCase] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState('');
   const [consentBusyId, setConsentBusyId] = useState('');
+  const [requestForm, setRequestForm] = useState({
+    organizationName: '',
+    targetRole: '',
+    district: 'Dhaka',
+  });
+  const [editingCase, setEditingCase] = useState(null);
+  const [savingRequest, setSavingRequest] = useState(false);
+  const [deletingCaseId, setDeletingCaseId] = useState('');
 
   const loadDashboard = useCallback(async () => {
     try {
-      const res = await apiRequest('/api/candidate/dashboard');
-      setData(res);
+      const [res, verRes] = await Promise.all([
+        apiRequest('/api/candidate/dashboard'),
+        fetchVerificationRequests(),
+      ]);
+      const list = verRes?.verifications || res.verifications || [];
+      setData({ ...res, verifications: list });
       setAuthProfile(res.profile);
       setProfileForm({
         fullName: res.profile?.full_name || '',
@@ -69,8 +89,17 @@ export default function CandidateDashboard() {
         currentEmployer: res.profile?.current_employer || '',
         yearsExperience: res.profile?.years_experience || 0,
       });
-      if (res.verifications?.length > 0) {
-        setSelectedCaseId((prev) => prev || res.verifications[0].id);
+      setRequestForm((prev) =>
+        prev.organizationName || prev.targetRole
+          ? prev
+          : { ...prev, district: res.profile?.district || 'Dhaka' }
+      );
+      if (list.length > 0) {
+        setSelectedCaseId((prev) =>
+          prev && list.some((v) => v.id === prev) ? prev : list[0].id
+        );
+      } else {
+        setSelectedCaseId(null);
       }
     } catch (err) {
       setError(err.message);
@@ -174,6 +203,68 @@ export default function CandidateDashboard() {
     }
   };
 
+  const handleSaveVerificationRequest = async (e) => {
+    e.preventDefault();
+    setSavingRequest(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await saveVerificationRequest(requestForm, editingCase?.id || null);
+      setSelectedCaseId(res.verification.id);
+      setEditingCase(null);
+      setRequestForm({
+        organizationName: '',
+        targetRole: '',
+        district: data?.profile?.district || 'Dhaka',
+      });
+      setMessage(
+        editingCase
+          ? 'Verification request updated (PUT).'
+          : 'Verification request created in database (POST).'
+      );
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingRequest(false);
+    }
+  };
+
+  const handleEditVerificationRequest = (v) => {
+    setEditingCase(v);
+    setRequestForm({
+      organizationName: v.organization_name || '',
+      targetRole: v.target_role || '',
+      district: v.district || data?.profile?.district || 'Dhaka',
+    });
+    setError('');
+    setMessage(`Editing "${v.organization_name} — ${v.target_role}". Submit below to save changes.`);
+  };
+
+  const handleDeleteVerificationRequest = async (v) => {
+    setDeletingCaseId(v.id);
+    setError('');
+    setMessage('');
+    try {
+      const deleted = await removeVerificationRequest(v);
+      if (!deleted) return;
+      if (editingCase?.id === v.id) {
+        setEditingCase(null);
+        setRequestForm({
+          organizationName: '',
+          targetRole: '',
+          district: data?.profile?.district || 'Dhaka',
+        });
+      }
+      setMessage('Verification request deleted from database (DELETE).');
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingCaseId('');
+    }
+  };
+
   const handleVerifyDocument = async (caseId) => {
     setVerifyingCase(true);
     setError('');
@@ -192,6 +283,7 @@ export default function CandidateDashboard() {
   };
 
   const handleDeleteDocument = async (caseId, docId) => {
+    if (!window.confirm('Are you sure you want to remove this document?')) return;
     setDeletingDocId(docId);
     setError('');
     setMessage('');
@@ -715,59 +807,99 @@ export default function CandidateDashboard() {
         </form>
       )}
 
-      {/* TAB 4: Requests */}
+      {/* TAB 4: Requests (Full CRUD) */}
       {activeTab === 'history' && (
-        <div className="mt-5 space-y-3">
+        <div className="mt-5 space-y-4">
+          <VerificationRequestForm
+            form={requestForm}
+            onChange={setRequestForm}
+            onSubmit={handleSaveVerificationRequest}
+            editingCase={editingCase}
+            onCancelEdit={() => {
+              setEditingCase(null);
+              setRequestForm({
+                organizationName: '',
+                targetRole: '',
+                district: data?.profile?.district || 'Dhaka',
+              });
+            }}
+            submitting={savingRequest}
+          />
+
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-gray-900">All Verification Requests</h2>
-            <button
-              type="button"
-              onClick={handleCreateVerification}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              <PlusCircle className="h-3.5 w-3.5" />
-              New Request
-            </button>
+            <h2 className="text-sm font-semibold text-gray-900">
+              All Verification Requests ({verifications.length})
+            </h2>
           </div>
 
-          {verifications.map((v) => (
-            <div
-              key={v.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-            >
-              <div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={v.status} size="sm" />
-                  <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
-                </div>
-                <p className="mt-1.5 text-sm font-semibold text-gray-900">
-                  {v.organization_name} — {v.target_role}
-                </p>
-                <p className="text-xs text-gray-500">
-                  {v.district}, {v.division} • {v.documents?.length || 0} document(s) •{' '}
-                  {v.verification_token || 'Token not issued yet'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedCaseId(v.id);
-                    setActiveTab('documents');
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                >
-                  Open
-                </button>
-                <Link
-                  to={`/cases/${v.id}`}
-                  className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
-                >
-                  View Details
-                </Link>
-              </div>
+          {verifications.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-xs text-gray-500">
+              No verification requests yet. Use the form above to create one.
             </div>
-          ))}
+          ) : (
+            verifications.map((v) => (
+              <div
+                key={v.id}
+                className="request-row rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={v.status} size="sm" />
+                    <RiskBadge riskLevel={v.risk_level} riskScore={v.risk_score} />
+                    <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+                      {v.request_source === 'RECRUITER_REQUEST' ? 'Recruiter Request' : 'Self Request'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-semibold text-gray-900">
+                    {v.organization_name} — {v.target_role}
+                  </p>
+                  <p className="text-xs text-gray-500">
+                    {v.district}, {v.division} • {v.documents?.length || 0} document(s) •{' '}
+                    {v.verification_token || 'Token not issued yet'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCaseId(v.id);
+                      setActiveTab('documents');
+                    }}
+                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    Open
+                  </button>
+                  {v.status !== 'VERIFIED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleEditVerificationRequest(v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+                  )}
+                  {v.request_source === 'CANDIDATE_SELF' && v.status !== 'VERIFIED' && (
+                    <button
+                      type="button"
+                      disabled={deletingCaseId === v.id}
+                      onClick={() => handleDeleteVerificationRequest(v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      {deletingCaseId === v.id ? 'Deleting...' : 'Delete'}
+                    </button>
+                  )}
+                  <Link
+                    to={`/cases/${v.id}`}
+                    className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
+                  >
+                    View Details
+                  </Link>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 

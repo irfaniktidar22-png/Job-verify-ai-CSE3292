@@ -547,3 +547,118 @@ test('Sample PDF/PNG files are served inline with proper headers and 404 fallbac
   const missingRes = await fetch(`${baseUrl}/uploads/samples/does_not_exist.pdf`);
   assert.equal(missingRes.status, 404);
 });
+
+test('Candidate Verification Request full CRUD (CREATE, READ, UPDATE, DELETE) enforces validation, ownership, and state rules', async () => {
+  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'crud.tester@example.bd',
+      password: 'Password123!',
+      fullName: 'Mahfuzur Rahman',
+      role: 'candidate',
+      nidNumber: '4455667788',
+      dateOfBirth: '1998-05-20',
+      district: 'Dhaka',
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const { token: candToken } = await regRes.json();
+
+  // Reject empty fields or invalid district
+  const badCreate = await fetch(`${baseUrl}/api/candidate/verifications`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${candToken}` },
+    body: JSON.stringify({ organizationName: '  ', targetRole: 'Engineer', district: 'Dhaka' }),
+  });
+  assert.equal(badCreate.status, 400);
+
+  // CREATE (POST)
+  const createRes = await fetch(`${baseUrl}/api/candidate/verifications`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${candToken}` },
+    body: JSON.stringify({
+      organizationName: 'BRAC Bank PLC',
+      targetRole: 'Junior Software Engineer',
+      district: 'Rajshahi',
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  const verId = created.verification.id;
+  assert.equal(created.verification.organization_name, 'BRAC Bank PLC');
+  assert.equal(created.verification.target_role, 'Junior Software Engineer');
+  assert.equal(created.verification.district, 'Rajshahi');
+  assert.equal(created.verification.division, 'Rajshahi');
+
+  // READ (GET)
+  const listRes = await fetch(`${baseUrl}/api/candidate/verifications`, {
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+  assert.equal(listRes.status, 200);
+  const listed = await listRes.json();
+  assert.equal(listed.count, 1);
+  assert.equal(listed.verifications[0].id, verId);
+
+  // UPDATE (PUT)
+  const updateRes = await fetch(`${baseUrl}/api/candidate/verifications/${verId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${candToken}` },
+    body: JSON.stringify({
+      organizationName: 'Dutch-Bangla Bank PLC',
+      targetRole: 'Software Engineer',
+      district: 'Sylhet',
+    }),
+  });
+  assert.equal(updateRes.status, 200);
+  const updated = await updateRes.json();
+  assert.equal(updated.verification.organization_name, 'Dutch-Bangla Bank PLC');
+  assert.equal(updated.verification.target_role, 'Software Engineer');
+  assert.equal(updated.verification.district, 'Sylhet');
+  assert.equal(updated.verification.division, 'Sylhet');
+
+  // Cross-candidate isolation: Nusrat cannot update or delete Mahfuzur's request
+  const nusratLogin = await (
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'nusrat.dhaka@demo.jobverify.bd', password: 'Demo@1234' }),
+    })
+  ).json();
+  const idorDelete = await fetch(`${baseUrl}/api/candidate/verifications/${verId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${nusratLogin.token}` },
+  });
+  assert.equal(idorDelete.status, 404);
+
+  // VERIFIED cases cannot be edited or deleted (409)
+  const nusratList = await (
+    await fetch(`${baseUrl}/api/candidate/verifications`, {
+      headers: { Authorization: `Bearer ${nusratLogin.token}` },
+    })
+  ).json();
+  const verifiedCase = nusratList.verifications.find((v) => v.status === 'VERIFIED');
+  assert.ok(verifiedCase);
+  const sealedPut = await fetch(`${baseUrl}/api/candidate/verifications/${verifiedCase.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${nusratLogin.token}` },
+    body: JSON.stringify({ targetRole: 'Tampered Role' }),
+  });
+  assert.equal(sealedPut.status, 409);
+
+  // DELETE
+  const deleteRes = await fetch(`${baseUrl}/api/candidate/verifications/${verId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${candToken}` },
+  });
+  assert.equal(deleteRes.status, 200);
+  const deletedBody = await deleteRes.json();
+  assert.equal(deletedBody.deletedId, verId);
+
+  const afterDelete = await (
+    await fetch(`${baseUrl}/api/candidate/verifications`, {
+      headers: { Authorization: `Bearer ${candToken}` },
+    })
+  ).json();
+  assert.equal(afterDelete.count, 0);
+});

@@ -1,5 +1,4 @@
 const express = require('express');
-const crypto = require('node:crypto');
 const path = require('node:path');
 const env = require('../config/env');
 const { getDb } = require('../db/database');
@@ -10,6 +9,12 @@ const { uploadMiddleware } = require('../middleware/upload');
 const storage = require('../services/storageService');
 const { STATUS, recordAuditLog, transitionVerification } = require('../services/stateMachine');
 const { ingestDocument, runVerificationPipeline, hydrateVerification } = require('../services/pipelineService');
+const {
+  createVerification,
+  getVerifications,
+  updateVerification,
+  deleteVerification,
+} = require('../controllers/candidateVerificationController');
 
 const router = express.Router();
 
@@ -227,62 +232,10 @@ router.put('/profile', async (req, res, next) => {
   }
 });
 
-router.post('/verifications', (req, res) => {
-  const db = getDb();
-  const profile = db
-    .prepare('SELECT * FROM candidate_profiles WHERE user_id = ?')
-    .get(req.user.id);
-
-  if (!profile) {
-    return res.status(404).json({ error: 'Candidate profile not found' });
-  }
-
-  const { targetRole = profile.headline || 'Job Seeker', organizationName = 'My Verification Profile' } =
-    req.body || {};
-
-  const verificationId = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const isTestData = req.user.is_test_data ? 1 : 0;
-
-  db.prepare(`
-    INSERT INTO verifications (
-      id, candidate_user_id, candidate_profile_id,
-      requested_by_user_id, request_source, organization_name, target_role,
-      district, division, status, risk_score, risk_level,
-      is_test_data, submitted_at, created_at, updated_at
-    ) VALUES (?, ?, ?, NULL, 'CANDIDATE_SELF', ?, ?, ?, ?, 'PENDING', 0, 'LOW', ?, ?, ?, ?)
-  `).run(
-    verificationId,
-    req.user.id,
-    profile.id,
-    String(organizationName).trim(),
-    String(targetRole).trim(),
-    profile.district,
-    profile.division,
-    isTestData,
-    now,
-    now,
-    now
-  );
-
-  recordAuditLog(db, {
-    verificationId,
-    fromStatus: null,
-    toStatus: STATUS.PENDING,
-    actorId: req.user.id,
-    actorRole: 'candidate',
-    actorName: profile.full_name,
-    actionType: 'CREATED',
-    targetType: 'verification',
-    targetId: verificationId,
-    reason: `Candidate started a verification request (${profile.district}, ${profile.division})`,
-    createdAt: now,
-  });
-
-  return res.status(201).json({
-    verification: hydrateVerification(db, verificationId, { includeFullNid: true }),
-  });
-});
+router.get('/verifications', getVerifications);
+router.post('/verifications', createVerification);
+router.put('/verifications/:id', updateVerification);
+router.delete('/verifications/:id', deleteVerification);
 
 router.post(
   '/verifications/:id/documents',

@@ -9,6 +9,9 @@ export default function DistrictSelector({
   includeAllOption = false,
   label = 'District (Bangladesh)',
   className = '',
+  id = 'district',
+  name = 'district',
+  disabled = false,
 }) {
   const [divisions, setDivisions] = useState(cachedDivisions || []);
 
@@ -25,12 +28,17 @@ export default function DistrictSelector({
   return (
     <div className={className}>
       {label && (
-        <label className="mb-1 block text-xs font-medium text-gray-700">{label}</label>
+        <label htmlFor={id} className="mb-1 block text-xs font-medium text-gray-700">
+          {label}
+        </label>
       )}
       <select
+        id={id}
+        name={name}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+        className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
       >
         {includeAllOption && <option value="ALL">All 64 Districts</option>}
         {divisions.map((div) => (
