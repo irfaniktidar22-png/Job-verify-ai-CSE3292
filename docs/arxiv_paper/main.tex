@@ -1,0 +1,249 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{cite}
+\usepackage{float}
+\usepackage{url}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\title{\textbf{JobVerify AI: Evidence-Gated Document and Employment Verification with Consent-Scoped Access and Tamper-Evident Auditability}}
+
+\author{
+  Nowshin Tabussum Nowrin\thanks{Department of Computer Science and Engineering, Northern University Bangladesh. Email: \texttt{irfaniktidar22@gmail.com}} \and
+  Jannatul Ferdous\thanks{Department of Computer Science and Engineering, Northern University Bangladesh. Email: \texttt{jf04599@gmail.com}}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Pre-employment document verification in emerging labor markets such as Bangladesh remains slow, manual, and vulnerable to forged digital scans, while uncontrolled document sharing exposes candidates' National Identity (NID) numbers. Academic credential platforms commonly propose decentralized blockchains or institutional public-key infrastructures, yet those architectures require universities and small employers to deploy cryptographic node infrastructure before offering practical utility. Conversely, automated workflows that approve records solely from optical character recognition (OCR) or vision models introduce false-approval hazards. We present \textbf{JobVerify AI}, a centralized yet cryptographically auditable web verification architecture spanning all 64 districts across 8 divisions of Bangladesh without assuming pre-existing government or university APIs. Our design enforces a hard separation between advisory screening and credential approval via three backend-enforced controls: (1) deterministic binary file inspection, cross-document rule scoring, and pluggable OCR triage restricted strictly to advisory status; (2) time-bounded, revocable candidate consent governing recruiter visibility; and (3) a server-side state-machine gate blocking transition to \texttt{VERIFIED} without confirmed non-simulated institutional or employer evidence. Sensitive NID identifiers are encrypted at rest via AES-256-GCM with HMAC-SHA-256 blind indexing, approved payloads are sealed with canonical SHA-256 digests, QR tokens, and standalone PDF 1.4 reports, and all transitions enter a hash-chained SQLite audit log. Automated testing across 11 integration and adversarial red-team cases confirms ownership isolation, blocking of AI-only approvals (\texttt{HTTP 422}), tamper detection, and host-portable backup/restore, alongside measured sub-15\,ms public lookup and linear $O(n)$ audit-replay latencies.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Employment Verification, Document Forensics, Candidate Consent Control, Authenticated Encryption, Tamper-Evident Audit Logs, Bangladesh.
+
+\section{Introduction}
+Hiring across geographically distributed labor markets requires verifying candidate identity records, academic certificates, and prior employment letters. In Bangladesh---spanning 64 administrative districts across 8 divisions---employers routinely inspect static PDF or image scans received over email and rely on informal telephone calls to registrars or former HR offices. Automated verification against national civil registries or university databases is rarely available to private recruiters. At the same time, consumer PDF and raster editors allow trivial manipulation of candidate names, dates, grades, and employer titles.
+
+Prior verification systems largely assume either universal digital credential issuance---such as blockchain-anchored university diplomas \cite{grather2018blockchain,tariq2023cerberus,rahman2023verifichain,farabi2025shikkhachain}---or end-to-end automated OCR decisioning. Neither assumption fits immediate deployment across heterogeneous local employers: historical employment letters and un-digitized regional diplomas lack cryptographic issuer signatures, while relying on OCR or heuristic risk checks for automatic approval invites both false acceptances of clean-looking forgeries and false rejections of noisy scans.
+
+This paper describes \textbf{JobVerify AI}, a full-stack Node.js, SQLite, and React platform engineered to make manual and institutional verification structured, consent-governed, and cryptographically checkable today without fabricated government API claims. Specifically, our work makes three software engineering contributions:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Deterministic Advisory Triage vs.\ Hard Evidence Gating:} Automated metadata forensics, duplicate file-hash checks, pluggable OCR, and 8-category consistency scoring produce an advisory risk score (\texttt{advisoryOnly=true}), while a strict state-machine invariant rejects any approval lacking confirmed institutional or employer evidence (\texttt{HTTP 422}).
+  \item \textbf{Consent-Scoped PII Protection:} Bangladeshi NIDs (10, 13, or 17 digits) are protected via AES-256-GCM ciphertext envelopes and HMAC-SHA-256 blind indexes, and recruiters access cases and streamed document files solely under active, time-bounded candidate consent grants.
+  \item \textbf{Zero-Login Verification and Hash-Chained Auditing:} Approved records emit a verification token, canonical SHA-256 payload digest, QR image, and pure-Node PDF 1.4 report validated publicly without authentication, backed by a sequential SHA-256 hash-chained audit table and WAL-checkpointed backup/restore scripts.
+\end{enumerate}
+
+We intentionally scope our empirical claims to what is verifiable in the running codebase: functional enforcement, adversarial security testing across 11 automated integration and red-team suites, deterministic behavior on 9 seeded synthetic profiles, and measured subsystem latency microbenchmarks. We make no claim of machine-learned visual forgery accuracy on real-world scanned corpora and explicitly examine that gap in Section~\ref{sec:limitations}.
+
+\section{Related Work}
+Existing verification research spans digital credentials, passive document forensics, privacy-preserving lookup, human-AI oversight, and tamper-evident logging. Table~\ref{tab:comparison} summarizes how JobVerify AI differs from representative credential verification frameworks.
+
+\begin{table}[H]
+\centering
+\caption{Comparison of JobVerify AI with representative credential verification architectures.}
+\label{tab:comparison}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}p{2.2cm}@{}}
+\toprule
+\textbf{System} & \textbf{Core Infrastructure} & \textbf{Issuer Assumption} & \textbf{AI / OCR Role} & \textbf{Consent / PII Storage} & \textbf{Audit Structure} \\
+\midrule
+W3C VC \cite{sporny2022vc} & Decentralized / DID & Issuer cryptographic keys & Not specified & Holder wallet & Issuer/ledger dependent \\
+Blockcerts \cite{grather2018blockchain} & Blockchain + DB & Issuer node onboarding & None & Wallet + hashed metadata & On-chain tx log \\
+Cerberus \cite{tariq2023cerberus} & Permissioned chain & Accredited HEI nodes & None & Selective disclosure & Distributed ledger \\
+Verifi-Chain \cite{rahman2023verifichain} & Blockchain + IPFS & HEI registration & None & Public/IPFS hashes & Ethereum/ledger \\
+ShikkhaChain \cite{farabi2025shikkhachain} & Blockchain (BD) & Institutional onboarding & None & On-chain cert hashes & Distributed ledger \\
+\textbf{JobVerify AI} & \textbf{Node.js + SQLite} & \textbf{None required (human source ref)} & \textbf{Advisory triage only} & \textbf{AES-GCM + HMAC + 30d Consent} & \textbf{SHA-256 SQLite hash chain} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Credential and Blockchain Systems.} Standardized W3C Verifiable Credentials \cite{sporny2022vc} and university blockchain architectures \cite{grather2018blockchain,tariq2023cerberus,rahman2023verifichain,farabi2025shikkhachain} prevent diploma tampering by having universities sign or anchor credential digests on a ledger. ShikkhaChain \cite{farabi2025shikkhachain} targets Bangladesh specifically with QR-enabled public verification. However, all ledger-based proposals share an adoption bottleneck: un-onboarded employers, legacy degrees, and non-academic work-experience letters cannot be validated without institutional node participation. JobVerify AI adopts QR and SHA-256 public verification without requiring prior blockchain adoption by issuers.
+
+\textbf{Document Forensics and Human-AI Oversight.} Farid \cite{farid2009image} categorized passive image forensics across pixel, format, camera, physical, and geometric cues. Open-source OCR engines such as Tesseract \cite{smith2007overview} extract text from scans, while classical Levenshtein edit distance \cite{levenshtein1966binary} supports fuzzy name matching against OCR noise. Crucially, Amershi et al.\ \cite{amershi2019guidelines} established human-AI design guidelines requiring systems to expose confidence limits and avoid blind automation when errors carry high consequences. JobVerify AI operationalizes this principle at the API boundary by returning \texttt{advisoryOnly=true} and blocking \texttt{VERIFIED} approval unless human-confirmed source evidence is recorded.
+
+\textbf{Cryptographic Storage and Tamper-Evident Logs.} For NID confidentiality and verification integrity, our backend builds upon NIST SP 800-38D AES-GCM authenticated encryption \cite{dworkin2007sp80038d}, FIPS 180-4 SHA-256 hashing \cite{nist2015fips1804}, and RFC 2104 HMAC \cite{krawczyk1997rfc2104}. Encrypted exact-match indexing draws conceptually from searchable symmetric encryption \cite{song2000practical,curtmola2006searchable} in a lightweight single-field HMAC form. Finally, our sequential audit chain reflects linear hash-linked logging analyzed by Crosby and Wallach \cite{crosby2009efficient}, whose $O(\log n)$ History Tree data structures directly motivate our future scaling path.
+
+\section{Methodology and System Architecture}
+\label{sec:arch}
+
+\subsection{Threat Model and Trust Assumptions}
+JobVerify AI is designed to resist five concrete adversarial threats: (T1) \emph{unauthenticated and unauthorized API access}, including cross-candidate Insecure Direct Object Reference (IDOR) attacks and direct static file reads from upload directories; (T2) \emph{unconsented or post-revocation recruiter snooping}; (T3) \emph{privilege escalation}, such as candidates self-registering as administrators or recruiters attempting to approve unverified cases; (T4) \emph{upload spoofing and path traversal}, including non-document executables disguised with image/PDF MIME types; and (T5) \emph{post-issuance payload tampering or offline database snapshot leakage}.
+
+\textbf{Trusted Computing Base.} Unlike decentralized ledgers, JobVerify AI places trust in three components: (1) uncompromised \texttt{admin} accounts responsible for adjudicating institutional reference records; (2) secure provisioning of server cryptographic keys (\texttt{JWT\_SECRET}, \texttt{PII\_ENCRYPTION\_KEY}, \texttt{PII\_HMAC\_KEY}) in production; and (3) host OS isolation of the local SQLite database. If an attacker gains full OS read/write access to both SQLite and host environment secrets, retrospective chain rewriting becomes possible.
+
+\subsection{Three-Layer Verification Pipeline}
+Figure~\ref{fig:arch} illustrates the overall architecture connecting role-isolated React dashboards to the Express API middleware, the three-layer pipeline, and SQLite persistence.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_architecture.png}
+  \caption{Overall system architecture showing role-isolated clients, RBAC and consent enforcement, the three-layer verification pipeline, and portable SQLite storage.}
+  \label{fig:arch}
+\end{figure}
+
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Layer 1 --- Deterministic Forensics and Optional OCR Screening (Advisory Only):} Uploaded bytes are validated via magic-byte headers rather than client-supplied MIME labels, accepting only \texttt{PDF}, \texttt{PNG}, \texttt{JPEG}, and \texttt{WebP} (\texttt{415 Unsupported Media Type} otherwise). Native parsers inspect PDF dictionaries and compressed streams (\texttt{zlib}), PNG \texttt{tEXt}/\texttt{iTXt} metadata, and generic XMP headers against 11 editing-software patterns (e.g., Adobe Photoshop, Canva, GIMP, iLovePDF, Foxit PhantomPDF) and compare PDF \texttt{/CreationDate} vs.\ \texttt{/ModDate}. When native text is absent and deterministic-only mode is disabled, the pipeline cascades optionally through external vision APIs (Gemini 2.0 Flash, OpenAI gpt-4o-mini) or local OCR (\texttt{Tesseract.js} with 12\,s timeout, or Tesseract CLI). If no text can be extracted, empty fields and low confidence ($0.25$) are returned without fabricating values. Eight deterministic rule categories then compute an advisory risk score:
+  \begin{equation}
+    S = \begin{cases} 6, & \text{if } \sum_{j} p_j = 0, \\ \min\!\left(100, \max\!\left(4, \sum_{j} p_j\right)\right), & \text{otherwise}, \end{cases}
+  \end{equation}
+  where $p_j \in [20, 50]$ denotes triggered rule penalties across file-header mismatches, editor metadata, cross-account SHA-256 duplicates, Levenshtein/Jaccard normalized name similarity ($<0.72$), Bangladeshi 10/13/17-digit NID format and 17-digit birth-year prefix consistency, DOB/timeline plausibility (age $\ge 18$, graduation age $\ge 16$, non-inverted employment dates), grading scales ($\le 4.00$ university CGPA, $\le 5.00$ SSC/HSC GPA), and OCR readability ($<60\%$). Scores map into \texttt{LOW} ($<25$), \texttt{MEDIUM} ($25$--$54$), and \texttt{HIGH} ($\ge 55$).
+
+  \item \textbf{Layer 2 --- Scoped Consent and Manual Review Checklists:} Recruiter requests generate a consent tuple tied to \texttt{(recruiter\_user\_id, verification\_id)} with scope \texttt{PROFILE\_AND\_DOCS} or \texttt{REPORT\_ONLY} and a 30-day expiry. Every recruiter case view, document stream, and live Server-Sent Events (SSE) subscription verifies \texttt{status == 'GRANTED'} and non-expiration; revocation immediately cuts off document access (\texttt{HTTP 403}). Reviewers attach structured checklist decisions (\texttt{RECOMMEND\_VERIFY}, \texttt{FLAG}, \texttt{REJECT}, \texttt{ESCALATE}).
+
+  \item \textbf{Layer 3 --- Hard Source-Evidence Gate and State Transitions:} Figure~\ref{fig:state} formalizes the state machine. Transitions directly from \texttt{PENDING} to \texttt{VERIFIED} are rejected with \texttt{HTTP 409}. Approval to \texttt{VERIFIED} is permitted solely for administrators (\texttt{403} for recruiters) and passes an explicit database gate checking for at least one record in \texttt{verification\_evidence} with status \texttt{VERIFIED\_BY\_SOURCE} from an enabled, authoritative source (\texttt{REGISTRAR\_ATTESTATION}, \texttt{EMPLOYER\_HR\_CONFIRMATION}, or \texttt{NOTARIZED\_PHYSICAL\_CHECK}). Crucially, non-test live cases (\texttt{is\_test\_data=0}) reject simulated fixtures (\texttt{is\_simulated=1}). Missing evidence returns \texttt{HTTP 422 SOURCE\_EVIDENCE\_REQUIRED}.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_statemachine.png}
+  \caption{Verification case state machine enforcing legal transitions (\texttt{409} on illegal skips) and the mandatory source-evidence gate (\texttt{422} for AI-only approval attempts).}
+  \label{fig:state}
+\end{figure}
+
+\subsection{Privacy, Cryptographic Sealing, and Audit Chaining}
+To protect raw NID identifiers in backups and SQL dumps while still permitting exact-match lookup, NID values are encrypted using AES-256-GCM \cite{dworkin2007sp80038d} with a SHA-256-derived 256-bit key $k_e$, a fresh 12-byte random IV $r$, and a 16-byte authentication tag $T_{\text{GCM}}$:
+\begin{equation}
+  E_{k_e}(\text{nid}) = \texttt{v1} \parallel \text{b64}(r) \parallel \text{b64}(T_{\text{GCM}}) \parallel \text{b64}(C), \qquad B_{k_h}(\text{nid}) = \text{HMAC-SHA-256}(k_h, \text{digits}(\text{nid})),
+\end{equation}
+where $B_{k_h}$ provides indexed equality queries \cite{krawczyk1997rfc2104}. Non-owner views receive only a deterministic digit mask (keeping the leading 4 and trailing 3 digits).
+
+When a case enters \texttt{VERIFIED}, the backend constructs a recursively key-sorted canonical JSON payload combining candidate education metadata, masked NID, hashed NID digest, document SHA-256 values, and verified source-evidence references, computing $d = \text{SHA-256}(\text{canon}(\text{payload}))$, a token \texttt{JV-BD-YYYY-XXXXXX}, an embedded QR code linking to \texttt{/verify/<token>}, and a binary PDF 1.4 report. Subsequent public checks via \texttt{/api/public/verify/:tokenOrHash} recompute $\text{SHA-256}(\text{canonical\_payload\_json})$ on the server and inspect current status, flagging \texttt{TAMPERED\_HASH\_MISMATCH} if stored JSON was altered or \texttt{REVOKED\_OR\_FLAGGED} if a previously verified case is later flagged.
+
+Every security-relevant action appends into \texttt{audit\_logs} via an ordered SHA-256 hash chain \cite{nist2015fips1804,crosby2009efficient}:
+\begin{equation}
+  h_i = \text{SHA-256}\!\left(\text{canon}(v_i, a_i, r_i, s^{\text{from}}_i, s^{\text{to}}_i, t_i, h_{i-1})\right), \qquad h_0 = 0^{64},
+\end{equation}
+verified sequentially by the Admin governance endpoint (\texttt{verifyAuditChain}) across \texttt{seq\_no} ordering.
+
+\section{Implementation}
+\label{sec:impl}
+JobVerify AI is implemented using Node.js ($\ge 22.13.0$) with built-in \texttt{node:sqlite} (WAL mode, 5,000\,ms busy timeout), Express (4.21.2), Helmet CSP, custom fixed-window rate limiting, JWT (24\,h access tokens and 60\,s verification-scoped EventSource stream tokens), and a React 18 + Tailwind CSS frontend compiled by Vite (\texttt{frontend/}). The backend spans 33 source files (7,720 LOC) backed by 10 normalized SQLite tables and 11 indexes (\texttt{users}, \texttt{candidate\_profiles}, \texttt{verifications}, \texttt{documents}, \texttt{consents}, \texttt{evidence\_sources}, \texttt{verification\_evidence}, \texttt{manual\_reviews}, \texttt{audit\_logs}, \texttt{integration\_providers}), while the frontend spans 25 source files (5,932 LOC).
+
+Server-side geographic validation (\texttt{bangladeshDistricts.js}) enforces all 64 districts across 8 divisions of Bangladesh (\texttt{Dhaka}, \texttt{Chattogram}, \texttt{Rajshahi}, \texttt{Khulna}, \texttt{Barishal}, \texttt{Sylhet}, \texttt{Rangpur}, \texttt{Mymensingh}). Candidate requests support full REST CRUD (\texttt{POST/GET/PATCH/DELETE}) via \texttt{candidateVerificationController.js}, while forbidding edits (\texttt{409}) once cryptographically sealed or unauthorized deletes (\texttt{403}) on recruiter-initiated cases. Static \texttt{/uploads} access is blocked (\texttt{401}); authorized files stream solely via \texttt{/api/documents/:docId/content} after consent/ownership checks and path-traversal normalization relative to \texttt{UPLOAD\_DIR}. PDF 1.4 reports (\texttt{pdfReportService.js}) embed deflated RGB QR bitmaps directly via \texttt{pngjs} and \texttt{zlib}, avoiding external headless browser or Python binary dependencies. Production boot (\texttt{validateSecurityConfig}) aborts startup unless non-default $\ge 24$-character secrets and an explicit \texttt{APP\_BASE\_URL}/\texttt{PUBLIC\_BASE\_URL}/\texttt{RENDER\_EXTERNAL\_URL} are provided. Portable host migration (\texttt{scripts/backup.js}, \texttt{scripts/restore.js}) uses \texttt{PRAGMA wal\_checkpoint(TRUNCATE)} and \texttt{VACUUM INTO} verified against SHA-256 manifests. All external Bangladesh registry providers (\texttt{BD\_NID\_EC\_GATEWAY}, \texttt{BD\_EDU\_BOARD\_GATEWAY}) are transparently marked \texttt{DISABLED} (\texttt{is\_real\_government\_api=0}).
+
+\section{System Evaluation and Discussion}
+\label{sec:results}
+Because no real-world ground-truth corpus of forged Bangladeshi documents was collected for this study, evaluation focuses strictly on: (1) automated functional and adversarial security test verification; (2) deterministic rule evaluation across the 9 seeded synthetic demonstration profiles; and (3) empirical microbenchmarks of cryptographic, forensic, audit, and HTTP paths. All measurements ran on Windows (Node.js v26.13.1, local SQLite, \texttt{OCR\_PROVIDER=deterministic}) in an isolated temporary workspace.
+
+\subsection{Automated Integration and Red-Team Security Suite}
+Executing \texttt{node --test backend/tests/*.test.js} (993 LOC across 2 test suites) passed all \textbf{11/11 tests} in 6.53\,s with zero failures or skipped assertions (Table~\ref{tab:tests}).
+
+\begin{table}[H]
+\centering
+\caption{Automated backend integration and adversarial red-team test suite results (\texttt{node --test}, 11/11 passed in 6.53\,s).}
+\label{tab:tests}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{7.8cm}>{\centering\arraybackslash}p{1.8cm}@{}}
+\toprule
+\textbf{Test Case Group} & \textbf{Verified Security / Functional Properties} & \textbf{Duration} \\
+\midrule
+District Catalog (\texttt{pipeline.test}) & Validates 8 divisions, 64 unique districts, and rejects unknown locations & 218.8\,ms \\
+Binary \& OCR (\texttt{pipeline.test}) & Flags Photoshop + ModDate PDFs; extracts clean PNG text; blank PNG yields \texttt{null} & 8.0\,ms \\
+State Machine (\texttt{pipeline.test}) & Blocks \texttt{PENDING -> VERIFIED} (\texttt{409}) and Low-Risk AI-only approval (\texttt{422}) & 2.3\,ms \\
+Public Integrity (\texttt{pipeline.test}) & Validates \texttt{JV-BD-2026-104821} hash, QR data URL, \texttt{\%PDF-1.4} bytes, tamper flag & 644.7\,ms \\
+E2E Pipeline (\texttt{pipeline.test}) & NID encryption, consent grant/revoke, recruiter review, admin evidence seal & 1,803.0\,ms \\
+Auth \& Persistence (\texttt{pipeline.test}) & Demo seeding, registration, custom-user preservation across DB restart & 1,579.1\,ms \\
+Sample Headers (\texttt{pipeline.test}) & Inline \texttt{PDF}/\texttt{PNG} headers and \texttt{404} HTML/JSON handling & 309.5\,ms \\
+Candidate CRUD (\texttt{pipeline.test}) & REST Create/Read/Update/Delete validation, ownership, sealed edit block & 278.4\,ms \\
+Red Team 1 (\texttt{redteam.test}) & Blocks cross-candidate IDOR (\texttt{403}), admin escalation (\texttt{403}), unauth stream (\texttt{401}) & 1,145.1\,ms \\
+Red Team 2 (\texttt{redteam.test}) & Pre-claim login block (\texttt{403}), quota limit (\texttt{402}), \texttt{.txt} upload (\texttt{415}), traversal (\texttt{403}) & 312.5\,ms \\
+Red Team 3 (\texttt{redteam.test}) & SQLi public probes (\texttt{404}), admin revocation, prod demo lock, cross-host backup/restore & 1,100.6\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Synthetic Case Behavior: Advisory Risk vs.\ Evidence Gate}
+Table~\ref{tab:seeded} lists the deterministic risk scores and workflow states across all 9 seeded synthetic demonstration cases (16 generated documents). Notice the explicit separation of concerns illustrated between \texttt{ver-nusrat-001} and \texttt{ver-sadia-004}: \texttt{ver-nusrat-001} triggers a \texttt{CROSS\_DOC\_DOB\_MISMATCH} warning (30/100, \texttt{MEDIUM} risk) yet transitions to \texttt{VERIFIED} because an authorized \texttt{VERIFIED\_BY\_SOURCE} fixture and manual review exist. Conversely, \texttt{ver-sadia-004} passes all 8 consistency checks (6/100, \texttt{LOW} risk) but remains blocked at \texttt{UNDER\_REVIEW} (\texttt{422} upon attempted approval) because zero source evidence has been verified. Meanwhile, \texttt{ver-tariqul-003} (\texttt{FLAGGED}) and \texttt{ver-kamrul-006} (\texttt{REJECTED}) trigger 100/100 risk scores due to Adobe Photoshop / Canva tags, timeline/birth-year errors, and invalid CGPA ($4.92 > 4.00$).
+
+\begin{table}[H]
+\centering
+\caption{Seeded synthetic case matrix demonstrating decoupling between Layer-1 advisory risk and final verification status.}
+\label{tab:seeded}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{1.9cm}>{\centering\arraybackslash}p{1.0cm}>{\centering\arraybackslash}p{1.5cm}>{\centering\arraybackslash}p{1.2cm}>{\raggedright\arraybackslash}p{6.1cm}@{}}
+\toprule
+\textbf{Case ID} & \textbf{District} & \textbf{Docs} & \textbf{Score (Lvl)} & \textbf{Pass/8} & \textbf{Triggered Findings / Workflow State} \\
+\midrule
+\texttt{ver-nusrat-001} & Dhaka & 3 & 30 (MED) & 7 & \texttt{VERIFIED} (evidence present despite DOB mismatch) \\
+\texttt{ver-mahmudul-002} & Cumilla & 2 & 6 (LOW) & 8 & \texttt{VERIFIED} (evidence confirmed) \\
+\texttt{ver-tariqul-003} & Gazipur & 3 & 100 (HIGH) & 4 & \texttt{FLAGGED}: NID prefix, name/DOB, Photoshop, ModDate \\
+\texttt{ver-sadia-004} & Sylhet & 2 & 6 (LOW) & 8 & \texttt{UNDER\_REVIEW} (blocked by Gate: 0 source evidence) \\
+\texttt{ver-rafiqul-005} & Bogura & 2 & 30 (MED) & 7 & \texttt{PENDING} (\texttt{CROSS\_DOC\_DOB\_MISMATCH}) \\
+\texttt{ver-kamrul-006} & Khulna & 1 & 100 (HIGH) & 5 & \texttt{REJECTED}: Canva tag, GPA 4.92, grad age anomaly \\
+\texttt{ver-farhana-007} & Rangpur & 1 & 6 (LOW) & 8 & \texttt{VERIFIED} (evidence confirmed) \\
+\texttt{ver-mehedi-008} & Barishal & 1 & 6 (LOW) & 8 & \texttt{UNDER\_REVIEW} (awaiting evidence) \\
+\texttt{ver-tasnim-009} & Mymensingh & 1 & 6 (LOW) & 8 & \texttt{VERIFIED} (evidence confirmed) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Subsystem Latency and Audit Scaling Benchmarks}
+Table~\ref{tab:bench} and Figure~\ref{fig:bench} present empirical timings across cryptographic primitives, forensic parsing, PDF generation, sequential audit-chain replay, and local Express HTTP endpoints. Cryptographic NID operations (AES-256-GCM at 0.038\,ms median; HMAC-SHA-256 at 0.006\,ms median) and deterministic inspection (0.065\,ms PDF, 0.017\,ms PNG, 0.191\,ms 8-check analyzer) add negligible request overhead. Canonical payload SHA-256 + QR image sealing completes in 7.78\,ms median, pure-Node PDF 1.4 generation (7,246 bytes) in 3.72\,ms median, and public JSON lookup (\texttt{GET /api/public/verify/:token}) in 10.36\,ms median. Notably, full loopback HTTP download of \texttt{/report.pdf} averaged 304.92\,ms (306.17\,ms median) despite sub-5\,ms buffer assembly, indicating HTTP transport/response-buffering overhead on localhost binary streaming rather than PDF rendering cost. Audit-chain verification scales linearly with log size from 0.85\,ms ($n=100$) to 11.30\,ms median (27.48\,ms p95 at $n=2{,}000$), confirming $O(n)$ replay behavior.
+
+\begin{table}[H]
+\centering
+\caption{Measured runtime latencies (ms) across cryptographic, forensic, audit-scaling, and HTTP operations.}
+\label{tab:bench}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{6.6cm}>{\centering\arraybackslash}p{1.2cm}>{\centering\arraybackslash}p{1.7cm}>{\centering\arraybackslash}p{1.7cm}>{\centering\arraybackslash}p{1.7cm}@{}}
+\toprule
+\textbf{Operation / Endpoint} & \textbf{Trials} & \textbf{Mean (ms)} & \textbf{Median (p50)} & \textbf{p95 (ms)} \\
+\midrule
+HMAC-SHA-256 NID blind index (\texttt{computeNidBlindIndex}) & 500 & 0.008 & 0.006 & 0.015 \\
+AES-256-GCM encrypt + decrypt (\texttt{encryptPii}/\texttt{decryptPii}) & 500 & 0.066 & 0.038 & 0.175 \\
+Binary PNG \texttt{tEXt}/\texttt{iTXt} inspection (\texttt{inspectBinaryDocument}) & 200 & 0.022 & 0.017 & 0.052 \\
+Binary PDF forensic \& stream inspection (clean / tampered) & 200 & 0.091 / 0.089 & 0.065 / 0.061 & 0.217 / 0.279 \\
+8-Category fraud analyzer (\texttt{analyzeVerificationFraud}) & 200 & 0.224 & 0.191 & 0.435 \\
+Payload canonical SHA-256 + QR seal (\texttt{sealVerificationPayload}) & 30 & 8.843 & 7.776 & 14.218 \\
+Native PDF 1.4 buffer build (\texttt{generateVerificationPdfBuffer}, 7,246\,B) & 30 & 4.750 & 3.724 & 7.890 \\
+Audit chain verification (\texttt{verifyAuditChain}, $n=100$) & 50 & 1.029 & 0.849 & 2.013 \\
+Audit chain verification (\texttt{verifyAuditChain}, $n=500$) & 50 & 5.086 & 4.504 & 10.214 \\
+Audit chain verification (\texttt{verifyAuditChain}, $n=1{,}000$) & 50 & 7.041 & 6.743 & 12.186 \\
+Audit chain verification (\texttt{verifyAuditChain}, $n=2{,}000$) & 50 & 12.485 & 11.303 & 27.482 \\
+Loopback \texttt{GET /api/health} & 100 & 5.605 & 5.156 & 8.905 \\
+Loopback \texttt{GET /api/public/verify/JV-BD-2026-104821} & 100 & 10.447 & 10.364 & 14.187 \\
+Loopback \texttt{GET /api/public/verify/.../report.pdf} & 30 & 304.918 & 306.173 & 321.755 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig3_benchmarks.png}
+  \caption{Measured latency distributions (a) and empirical linear $O(n)$ scaling of audit-chain verification from 100 to 2,000 rows (b).}
+  \label{fig:bench}
+\end{figure}
+
+\section{Limitations}
+\label{sec:limitations}
+Several limitations constrain the current system and evaluation:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Absence of Real-World Corpus Ground Truth:} All integration tests and seeded demonstrations use synthetic fixtures; no empirical precision, recall, or character-error-rate evaluation has been conducted on real scanned Bangladeshi academic transcripts, photographed NIDs, or bilingual Bengali-English documents.
+  \item \textbf{Forensic Heuristic Fragility:} Metadata scanning detects editor strings (e.g., iLovePDF, Canva, Adobe Photoshop) in headers, which may trigger false positives when candidates compress genuine PDFs with consumer utilities, while sophisticated attackers can strip headers or re-photograph edited prints to evade string matching.
+  \item \textbf{Single-Admin Trust and Key-Management Tradeoffs:} While protected against recruiter and candidate tampering, unilateral insider compromise of the administrator role can attach fabricated non-simulated evidence. Static deterministic HMAC blind indexes leak NID equality across backup snapshots if $k_h$ is exposed, and development mode permits fallback dev keys if \texttt{NODE\_ENV} is not \texttt{production}.
+  \item \textbf{Single-Node Scalability:} SQLite WAL concurrency limits multi-writer horizontal scaling, and full sequential audit replay (\texttt{verifyAuditChain}) degrades linearly in $O(n)$ as log volume reaches millions of events \cite{crosby2009efficient}.
+\end{enumerate}
+
+\section{Future Work}
+Planned extensions prioritize empirical evaluation and cryptographic hardening: (1) curating a consenting corpus of real and synthetically altered bilingual Bengali-English scans to benchmark \texttt{Tesseract.js} and vision-language models alongside human-annotated forgery ground truth; (2) publishing periodic Merkle root anchors of the audit chain externally (reducing consistency verification from $O(n)$ to $O(\log n)$ \cite{crosby2009efficient} and mitigating SQLite host tampering); (3) replacing single-admin attestation trust with asymmetric registrar-signed verification tokens or multi-admin quorums; and (4) evaluating key-rotation wrappers and PostgreSQL migration paths under concurrent load testing.
+
+\section{Conclusion}
+JobVerify AI demonstrates an immediately deployable middle ground between informal manual hiring checks and heavy institutional blockchain networks. By enforcing candidate-revocable consent, AES-256-GCM identity confidentiality, advisory deterministic forensics, a hard \texttt{HTTP 422} source-evidence gate, and public SHA-256/QR verification inside a portable Node.js and SQLite codebase, the architecture protects candidates and verifiers without assuming absent government APIs. Automated execution of 11 test suites and subsystem benchmarks confirm the implementation's correctness, security boundary isolation, and practical runtime efficiency, while highlighting clear empirical and scalability avenues for future research.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

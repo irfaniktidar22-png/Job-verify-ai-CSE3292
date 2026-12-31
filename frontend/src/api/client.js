@@ -1,5 +1,8 @@
 const TOKEN_STORAGE_KEY = 'job_verify_ai_token';
-const API_BASE_URL = String(import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const API_BASE_URL = (
+  String(import.meta.env?.VITE_API_URL || '').trim() ||
+  'https://job-verify-ai-cse3292.onrender.com'
+).replace(/\/$/, '');
 
 export function resolveApiUrl(path) {
   if (!path) return '';
